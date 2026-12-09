@@ -79,7 +79,7 @@ export function summarize(result, agent) {
     agent: agent && {
       arms,
       model: agent.model, effort: agent.effort, timeoutMs: agent.timeoutMs,
-      budget: agent.budget, builtIns: agent.builtIns,
+      budget: agent.budget, builtIns: agent.builtIns, repeat: agent.repeat,
       versions: [...new Set(agentRecords.map(({ agentVersion }) => agentVersion).filter(Boolean))],
       taskTypes: Array.from(agentTasks, ([id, title]) => ({
         id, title, ...perArm(agentRecords.filter(({ type }) => type === id), AGENT_ENDINGS),
@@ -395,7 +395,7 @@ function agentSection(agent) {
   }).join("");
   return `
 <h2 class="section-title">Agent refactorings</h2>
-<p class="note">${escapeHtml(agent.model)} at ${escapeHtml(agent.effort)} effort in Claude Code ${escapeHtml(agent.versions.join(", "))}. Both arms receive the same prompts and built-ins ${escapeHtml(agent.builtIns.join(", "))}. Sessions run one at a time, with a ${FORMAT.time(agent.timeoutMs)} limit and a ${FORMAT.cost(agent.budget)} API budget each. Costs are the estimates reported by Claude Code.</p>
+<p class="note">${escapeHtml(agent.model)} at ${escapeHtml(agent.effort)} effort in Claude Code ${escapeHtml(agent.versions.join(", "))}. Both arms receive the same prompts and built-ins ${escapeHtml(agent.builtIns.join(", "))}. There are ${count(agent.repeat, "pair")} per task. Sessions run one at a time, with a ${FORMAT.time(agent.timeoutMs)} limit and a ${FORMAT.cost(agent.budget)} API budget each. Costs are the estimates reported by Claude Code.</p>
 <div class="tiles">${tiles}</div>
 ${taskChart(agent, { panels: AGENT_PANELS, caption: "Medians include sessions that did not solve the task. Costs are sensitive to prompt cache use.", label: "Agent tasks solved, median cost and median time by workload and arm." })}
 ${endingsTable(agent, AGENT_ENDINGS)}
@@ -425,11 +425,12 @@ export function renderReport(summary) {
 <body>
 <main>
 <h1>Serena vs Gleam MCP on Lustre</h1>
-<p class="lede"><a href="${escapeHtml(summary.repository)}/tree/${escapeHtml(revision)}">Lustre ${escapeHtml(summary.version)}</a> · ${modules} modules · ${lines.toLocaleString("en-US")} lines · ${count(repeat, "pair")} per task · ${escapeHtml(gleam)}</p>
+<p class="lede"><a href="${escapeHtml(summary.repository)}/tree/${escapeHtml(revision)}">Lustre ${escapeHtml(summary.version)}</a> · ${modules} modules · ${lines.toLocaleString("en-US")} lines · ${escapeHtml(gleam)}</p>
 <p class="lede">${escapeHtml(serverLabel("baseline"))} and ${escapeHtml(serverLabel("lsp"))} · ${escapeHtml(summary.platform)} · Node ${escapeHtml(summary.node)}</p>
 ${legend(arms)}
 ${summary.agent ? agentSection(summary.agent) : ""}
 <h2 class="section-title">Direct MCP calls</h2>
+<p class="note">${count(repeat, "pair")} per task.</p>
 <div class="tiles">${tiles}</div>
 ${taskChart(summary, { caption: "Paired calls on the same Lustre revision. Medians include any completed or timed-out call. Response size is the serialized MCP result in KiB.", label: "Tasks solved, median tool time and median response size per workload and arm." })}
 ${endingsTable(summary, DIRECT_ENDINGS)}

@@ -37,7 +37,7 @@ test("keep agent cost and correctness separate from the direct probes", () => {
     record("lsp", "rename", { costUsd: 0.07, turns: 2, wallMs: 4000, outcome: "wrong-result" }),
   ];
   const summary = summarize(fixture, {
-    records, model: "test-model", effort: "high", builtIns: ["Read"], budget: 0.5, timeoutMs: 10000,
+    records, model: "test-model", effort: "high", builtIns: ["Read"], budget: 0.5, timeoutMs: 10000, repeat: 1,
   });
   assert.equal(summary.overall.lsp.solved, 1);
   assert.equal(summary.agent.overall.lsp.solved, 0);
