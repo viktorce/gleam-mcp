@@ -230,15 +230,26 @@ const PANELS = [
     // The axis ends at the number of sessions, so a full bar means every session solved its task
     end: (groups) => Math.max(...groups.map((group) => group.sessions)),
     // Whole sessions only: at most four steps, each a whole number
-    ticks: (end) => Array.from({ length: Math.floor(end / Math.ceil(end / 3)) + 1 }, (_, step) => step * Math.ceil(end / 3)),
+    ticks(end) {
+      const step = Math.ceil(end / 3);
+      const ticks = Array.from({ length: Math.ceil(end / step) }, (_, index) => index * step);
+      return [...ticks, end];
+    },
   },
   {
     title: "Median tool time (log scale)",
     label: (group) => FORMAT.time(group.wallMs),
     value: (group) => group.wallMs === null ? null : Math.log10(1 + group.wallMs),
-    end: (groups) => Math.max(1, Math.ceil(Math.max(...groups.map((group) => Math.log10(1 + (group.wallMs ?? 0)))))),
-    ticks: (end) => Array.from({ length: end + 1 }, (_, step) => step),
-    tick: (amount) => amount === 0 ? "0" : FORMAT.time(10 ** amount - 1),
+    end: (groups) => {
+      const max = Math.max(...groups.map((group) => group.wallMs ?? 0));
+      return Math.max(1, Math.ceil(2 * Math.log10(1 + max)) / 2);
+    },
+    ticks: (end) => [0, ...Array.from({ length: Math.floor(end) }, (_, step) => Math.log10(1 + 10 ** (step + 1)))]
+      .filter((tick) => tick <= end),
+    tick(amount) {
+      const ms = Math.round(10 ** amount - 1);
+      return ms >= 1000 ? `${ms / 1000} s` : `${ms} ms`;
+    },
   },
   {
     title: "Median response size",
@@ -265,7 +276,7 @@ const AGENT_PANELS = [
 ];
 
 // Layout of the task chart, in SVG user units, which are CSS pixels at full width
-const CHART = { width: 1080, labels: 246, panelGap: 28, valueRoom: 76, header: 30, barHeight: 14, barGap: 2, groupGap: 16, footer: 22 };
+const CHART = { width: 1080, labels: 246, panelGap: 28, valueRoom: 64, header: 30, barHeight: 14, barGap: 2, groupGap: 16, footer: 22 };
 
 /**
  * Horizontal bars per task type, one bar per arm, in one panel per measure.
