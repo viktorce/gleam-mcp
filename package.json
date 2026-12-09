@@ -1,0 +1,34 @@
+{
+  "name": "gleam-mcp",
+  "version": "0.1.0",
+  "description": "Capability-aware MCP server wrapping gleam lsp, gleam check, and local Hex package docs",
+  "type": "module",
+  "bin": {
+    "gleam-mcp": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "!dist/test"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test dist/test/*.test.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "smol-toml": "1.9.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "typescript": "6.0.3"
+  },
+  "overrides": {
+    "hono": "4.13.23",
+    "jose": "6.2.19"
+  }
+}
