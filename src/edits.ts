@@ -19,12 +19,12 @@ export interface ExtractedFileEdits {
 export interface AppliedFileEdit {
   file: string;
   editCount: number;
-  changed: boolean;
-  preview: Array<{
+  changed?: boolean | undefined;
+  preview?: Array<{
     startLine: number;
     endLine: number;
     newText: string;
-  }>;
+  }> | undefined;
 }
 
 export interface WorkspaceEditSummary {
@@ -214,8 +214,10 @@ export async function applyWorkspaceEdit(options: {
   dryRun: boolean;
   snapshots?: Map<string, DocumentSnapshot> | undefined;
   commitFile?: FileCommitter | undefined;
+  includePreview?: boolean | undefined;
 }): Promise<WorkspaceEditSummary> {
   const { edit, projectRoot, client, dryRun, snapshots } = options;
+  const includePreview = options.includePreview ?? dryRun;
   const commitFile = options.commitFile ?? atomicWriteFile;
   const byFile = extractEditsByFile(edit, projectRoot);
 
@@ -336,16 +338,21 @@ export async function applyWorkspaceEdit(options: {
     totalEdits += item.edits.length;
     const changed = item.updated !== item.original;
     if (changed) changedFiles += 1;
-    return {
+    const entry: AppliedFileEdit = {
       file: item.relPath,
       editCount: item.edits.length,
-      changed,
-      preview: item.edits.map((e) => ({
+    };
+    if (!changed) {
+      entry.changed = false;
+    }
+    if (includePreview) {
+      entry.preview = item.edits.map((e) => ({
         startLine: e.range.start.line + 1,
         endLine: e.range.end.line + 1,
         newText: e.newText,
-      })),
-    };
+      }));
+    }
+    return entry;
   });
 
   return { dryRun, files, totalEdits, changedFiles, syncWarnings };

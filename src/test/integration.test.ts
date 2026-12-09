@@ -211,6 +211,36 @@ describe("gleam-mcp live integration with gleam lsp", () => {
     assert.equal(symbols[2]?.kind, "TypeAlias");
     assert.equal(symbols[6]?.visibility, "private");
     assert.equal(symbols[4]?.visibility, "pub");
+
+    // Verify compact outline response (no pretty-printing, no redundant per-symbol file/lspKind/empty children).
+    assert.equal(res.text.includes("\n"), false);
+    const rawFirst = (res.data?.["symbols"] as Array<Record<string, unknown>>)[0];
+    assert.equal("file" in (rawFirst ?? {}), false);
+    assert.equal("lspKind" in (rawFirst ?? {}), false);
+
+    // Surgical symbol body read without reading the whole file.
+    const bodyRes = await callJsonTool(client, "gleam_symbols", {
+      file_path: "src/app/user.gleam",
+      symbol: "guest",
+      include_body: true,
+    });
+    assert.equal(bodyRes.isError, false, bodyRes.text);
+    const bodySyms = bodyRes.data?.["symbols"] as Array<{ name: string; body?: string }>;
+    assert.equal(bodySyms.length, 1);
+    assert.equal(bodySyms[0]?.name, "guest");
+    assert.ok(bodySyms[0]?.body?.includes("User(id: id, name: default_name, role: Guest)"));
+
+    // Nested variant filter via Type/Variant namePath.
+    const variantRes = await callJsonTool(client, "gleam_symbols", {
+      file_path: "src/app/user.gleam",
+      symbol: "Role/Admin",
+      include_body: true,
+    });
+    assert.equal(variantRes.isError, false, variantRes.text);
+    const variantSyms = variantRes.data?.["symbols"] as Array<{ name: string; namePath?: string; body?: string }>;
+    assert.equal(variantSyms.length, 1);
+    assert.equal(variantSyms[0]?.namePath, "Role/Admin");
+    assert.ok(variantSyms[0]?.body?.includes("Admin(level: Int)"));
   });
 
   it("searches workspace symbols and updates cached signatures when an imported module changes", async () => {
@@ -223,6 +253,14 @@ describe("gleam-mcp live integration with gleam lsp", () => {
     const names = symbols.map((s) => s.name);
     assert.ok(names.includes("Admin"));
     assert.ok(names.includes("make_admin"));
+
+    // Pre-filtered slash-separated namePath query must still match nested variants.
+    const pathQuery = await callJsonTool(client, "gleam_workspace_symbols", {
+      query: "Role/Admin",
+    });
+    assert.equal(pathQuery.isError, false, pathQuery.text);
+    const pathSyms = pathQuery.data?.["symbols"] as Array<{ name: string; namePath?: string }>;
+    assert.ok(pathSyms.some((s) => s.namePath === "Role/Admin"));
 
     // Cross-file inferred signature cache invalidation regression:
     const depFile = path.join(fixtureDir, "src", "app", "dep_sig.gleam");
@@ -411,6 +449,12 @@ describe("gleam-mcp live integration with gleam lsp", () => {
       assert.equal(clean.data?.["ok"], true);
       assert.equal(clean.data?.["projectOk"], true);
 
+      // Dual-target check via target="all" checks both erlang and javascript cleanly.
+      const cleanAll = await callJsonTool(client, "gleam_diagnostics", { target: "all" });
+      assert.equal(cleanAll.isError, false, cleanAll.text);
+      assert.equal(cleanAll.data?.["ok"], true);
+      assert.equal(cleanAll.data?.["projectOk"], true);
+
       fs.writeFileSync(appPath, original.replace("user.guest(2)", 'user.guest("bad")'));
 
       // Querying diagnostics for clean user.gleam while app.gleam fails must clearly distinguish ok vs projectOk.
@@ -472,9 +516,15 @@ describe("gleam-mcp live integration with gleam lsp", () => {
       symbol: "guest",
       new_name: "make_guest",
       dry_run: false,
+      check: true,
     });
     assert.equal(appliedRename.isError, false, appliedRename.text);
     assert.equal(appliedRename.data?.["renamed"], true);
+    const appliedFiles = appliedRename.data?.["files"] as Array<Record<string, unknown>>;
+    assert.equal("preview" in (appliedFiles[0] ?? {}), false);
+    const diagInfo = appliedRename.data?.["diagnostics"] as { ok: boolean; errorCount: number } | undefined;
+    assert.equal(diagInfo?.ok, true);
+    assert.equal(diagInfo?.errorCount, 0);
     assert.ok(fs.readFileSync(path.join(fixtureDir, "src", "app.gleam"), "utf8").includes("user.make_guest(2)"));
 
     const afterRename = await callJsonTool(client, "gleam_diagnostics", {});

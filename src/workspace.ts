@@ -244,8 +244,12 @@ export function listProjectGleamFiles(root: string): string[] {
   return files;
 }
 
+export function canonicalPathToUri(canonPath: string): string {
+  return pathToFileURL(canonPath).href;
+}
+
 export function pathToUri(filePath: string): string {
-  return pathToFileURL(canonicalizePath(filePath)).href;
+  return canonicalPathToUri(canonicalizePath(filePath));
 }
 
 export function uriToPath(uri: string): string {
@@ -259,12 +263,14 @@ export function toPosixPath(p: string): string {
   return p.split(path.sep).join("/");
 }
 
-export function relativeToRoot(root: string, filePath: string): string {
-  const canonRoot = canonicalizePath(root);
-  const canonFile = canonicalizePath(filePath);
+export function relativeToCanonicalRoot(canonRoot: string, canonFile: string): string {
   const rel = path.relative(canonRoot, canonFile);
   if (!rel.startsWith("..") && !path.isAbsolute(rel)) {
     return toPosixPath(rel);
   }
   return toPosixPath(canonFile);
+}
+
+export function relativeToRoot(root: string, filePath: string): string {
+  return relativeToCanonicalRoot(canonicalizePath(root), canonicalizePath(filePath));
 }

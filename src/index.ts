@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { fileURLToPath } from "node:url";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { checkOfflineDependencyReadiness } from "./packages.js";
 import { createGleamMcpServer } from "./server.js";
 import { PACKAGE_VERSION } from "./version.js";
-import { canonicalizePath, resolveGleamBinary } from "./workspace.js";
+import { canonicalizePath, findGleamRoot, resolveGleamBinary } from "./workspace.js";
 
 export interface CliOptions {
   readOnly: boolean;
@@ -118,6 +119,20 @@ async function main(): Promise<void> {
 
   const transport = new StdioServerTransport();
   await instance.server.connect(transport);
+
+  // Pre-warm gleam lsp in the background when --project is supplied and offline
+  // dependencies are already ready, so first tool latency drops without risking
+  // surprise network downloads or blocking MCP initialization.
+  if (opts.projectRoot) {
+    try {
+      const root = findGleamRoot(opts.projectRoot);
+      if (checkOfflineDependencyReadiness(root).ready) {
+        void instance.lspManager.getClient(root).ensureWarmedUp().catch(() => {});
+      }
+    } catch {
+      // Non-fatal: wait for an explicit tool call to surface project errors.
+    }
+  }
 }
 
 const isDirectEntry =

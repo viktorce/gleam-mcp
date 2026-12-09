@@ -25,12 +25,13 @@ import type { LspRange, LspWorkspaceEdit, NormalizedSymbol, ReferenceEntry } fro
 import { PACKAGE_VERSION } from "./version.js";
 import {
   canonicalizePath,
+  canonicalPathToUri,
   findGleamRoot,
   getGleamVersion,
   isInsideDir,
   listProjectGleamFiles,
   pathToUri,
-  relativeToRoot,
+  relativeToCanonicalRoot,
   resolveProjectFile,
   uriToPath,
 } from "./workspace.js";
@@ -141,18 +142,18 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
     client: GleamLspClient,
     projectRoot: string,
     absFile: string,
-    options?: { skipWorkspaceSync?: boolean },
+    options?: { skipWorkspaceSync?: boolean; alreadyCanonical?: boolean },
   ): Promise<{
     snapshot: DocumentSnapshot;
     symbols: NormalizedSymbol[];
     workspaceRevision: number;
     snapshots: Map<string, DocumentSnapshot>;
   }> {
-    const canonFile = canonicalizePath(absFile);
+    const canonFile = options?.alreadyCanonical ? absFile : canonicalizePath(absFile);
     if (!options?.skipWorkspaceSync) {
       await client.syncWorkspace();
     }
-    const snapshot = await client.syncFile(canonFile);
+    const snapshot = await client.syncFile(canonFile, { alreadyCanonical: true });
     const preRev = client.workspaceRevision;
     if (snapshot.workspaceRevision !== preRev) {
       throw new Error(
@@ -176,13 +177,14 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
 
     const { snapshot: freshSnapshot, symbols: raw } = await client.documentSymbols(canonFile, {
       skipWorkspaceSync: true,
+      alreadyCanonical: true,
     });
     if (client.workspaceRevision !== preRev || freshSnapshot.workspaceRevision !== preRev) {
       throw new Error(
         "Workspace changed while gleam lsp was computing document symbols. Retry the operation.",
       );
     }
-    const relFile = relativeToRoot(projectRoot, canonFile);
+    const relFile = relativeToCanonicalRoot(projectRoot, canonFile);
     const normalized = normalizeDocumentSymbols(raw, freshSnapshot.content, relFile);
 
     // Avoid caching empty symbol lists for non-empty files (e.g. during transient compile failures).
@@ -211,6 +213,7 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
     line?: number | undefined;
     column?: number | undefined;
     skipWorkspaceSync?: boolean;
+    needSymbols?: boolean;
   }) {
     const { root, absolutePath, relativePath } = resolveProjectFile(
       args.file_path,
@@ -218,20 +221,43 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
       { allowBuildPackages: false, mustExist: true, requireGleamExt: true },
     );
     const client = lspManager.getClient(root);
-    const { snapshot, symbols, workspaceRevision, snapshots } = await getNormalizedSymbols(
-      client,
-      root,
-      absolutePath,
-      {
+    const needSymbols = args.needSymbols ?? args.line === undefined;
+
+    let snapshot: DocumentSnapshot;
+    let symbols: NormalizedSymbol[];
+    let workspaceRevision: number;
+    let snapshots: Map<string, DocumentSnapshot>;
+
+    if (needSymbols) {
+      const loaded = await getNormalizedSymbols(client, root, absolutePath, {
         skipWorkspaceSync: args.skipWorkspaceSync ?? false,
-      },
-    );
-    // Guard the microtask boundary between getNormalizedSymbols returning and this continuation.
-    if (client.workspaceRevision !== workspaceRevision) {
-      throw new Error(
-        "Workspace changed while resolving symbol position. Retry the operation.",
-      );
+        alreadyCanonical: true,
+      });
+      snapshot = loaded.snapshot;
+      symbols = loaded.symbols;
+      workspaceRevision = loaded.workspaceRevision;
+      snapshots = loaded.snapshots;
+      // Guard the microtask boundary between getNormalizedSymbols returning and this continuation.
+      if (client.workspaceRevision !== workspaceRevision) {
+        throw new Error(
+          "Workspace changed while resolving symbol position. Retry the operation.",
+        );
+      }
+    } else {
+      if (!args.skipWorkspaceSync) {
+        await client.syncWorkspace();
+      }
+      snapshot = await client.syncFile(absolutePath, { alreadyCanonical: true });
+      workspaceRevision = client.workspaceRevision;
+      if (snapshot.workspaceRevision !== workspaceRevision) {
+        throw new Error(
+          "Workspace changed while resolving symbol position. Retry the operation.",
+        );
+      }
+      snapshots = client.getAllDocumentSnapshots();
+      symbols = [];
     }
+
     const resolved = resolvePosition({
       content: snapshot.content,
       symbols,
@@ -258,13 +284,9 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
     "gleam_server_info",
     {
       title: "Gleam Server Info",
-      description:
-        "Inspect the Gleam toolchain version, workspace root, live gleam lsp capabilities, and which features use native LSP vs local fallbacks.",
+      description: "Gleam version, workspace root, live LSP capabilities, and active fallback modes.",
       inputSchema: {
-        project_root: z
-          .string()
-          .optional()
-          .describe("Path inside a Gleam project (optional if --project or cwd is a Gleam project)."),
+        project_root: z.string().optional().describe("Project root."),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -314,34 +336,52 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
     {
       title: "Gleam Document Symbols",
       description:
-        "List functions, custom types, variants, record fields, type aliases, and constants in a .gleam file, sorted by line number with pub/private visibility and 1-based positions.",
+        "List sorted symbols in a .gleam file with visibility, signatures, and lines. Pass symbol and include_body: true to read one body.",
       inputSchema: {
-        file_path: z.string().describe("Path to a .gleam source file (absolute or relative to project root)."),
-        project_root: z.string().optional().describe("Optional Gleam project root directory."),
-        visibility: z
-          .enum(["all", "pub", "private"])
-          .optional()
-          .describe("Filter top-level symbols by visibility (default: all)."),
+        file_path: z.string().describe("Path to .gleam file."),
+        project_root: z.string().optional().describe("Project root."),
+        visibility: z.enum(["all", "pub", "private"]).optional().describe("Visibility filter."),
+        symbol: nonEmptySymbolSchema.describe("Symbol name or Type/Variant path."),
+        include_body: z.boolean().optional().describe("Include declaration source."),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    withToolErrorHandling(async ({ file_path, project_root, visibility }) => {
+    withToolErrorHandling(async ({ file_path, project_root, visibility, symbol, include_body }) => {
       const { root, absolutePath, relativePath } = resolveProjectFile(
         file_path,
         project_root ?? defaultProjectRoot,
         { allowBuildPackages: true, mustExist: true, requireGleamExt: true },
       );
       const client = lspManager.getClient(root);
-      const { symbols } = await getNormalizedSymbols(client, root, absolutePath);
-      const filtered =
-        !visibility || visibility === "all"
-          ? symbols
-          : symbols.filter((s) => s.visibility === visibility);
+      const { snapshot, symbols } = await getNormalizedSymbols(client, root, absolutePath, {
+        alreadyCanonical: true,
+      });
+
+      let selected: NormalizedSymbol[];
+      if (symbol !== undefined) {
+        const flat = flattenSymbols(symbols);
+        const exactPath = flat.filter((s) => s.namePath === symbol);
+        selected = exactPath.length > 0 ? exactPath : flat.filter((s) => s.name === symbol);
+        if (visibility && visibility !== "all") {
+          selected = selected.filter((s) => s.visibility === visibility);
+        }
+      } else {
+        selected =
+          !visibility || visibility === "all"
+            ? symbols
+            : symbols.filter((s) => s.visibility === visibility);
+      }
+
+      const lines = include_body ? splitLines(snapshot.content) : undefined;
+      const includeNestedPath = symbol !== undefined;
+      const formatted = selected.map((s) =>
+        formatOutlineSymbol(s, lines, includeNestedPath),
+      );
 
       return okJson({
         file: relativePath,
-        count: filtered.length,
-        symbols: filtered,
+        count: formatted.length,
+        symbols: formatted,
       });
     }),
   );
@@ -350,21 +390,17 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
   server.registerTool(
     "gleam_workspace_symbols",
     {
-      title: "Gleam Workspace Symbol Search",
-      description:
-        "Search functions, types, variants, record fields, and constants across the entire Gleam project. Uses native workspace/symbol when supported by gleam lsp, otherwise scans cached document symbols across project files.",
+      title: "Gleam Workspace Symbols",
+      description: "Search symbols across the Gleam project by name, Type/Variant path, or file.",
       inputSchema: {
-        query: z.string().describe("Case-insensitive substring to match against symbol names or name paths (empty string lists all)."),
-        project_root: z.string().optional().describe("Optional Gleam project root directory."),
+        query: z.string().describe("Case-insensitive substring (empty lists all)."),
+        project_root: z.string().optional().describe("Project root."),
         kind: z
           .enum(["Function", "Type", "TypeAlias", "Variant", "Field", "Constant"])
           .optional()
-          .describe("Optional symbol kind filter."),
-        visibility: z
-          .enum(["all", "pub", "private"])
-          .optional()
-          .describe("Filter by pub/private visibility (default: all)."),
-        limit: z.number().int().min(1).max(200).optional().describe("Maximum results to return (default: 50)."),
+          .describe("Kind filter."),
+        visibility: z.enum(["all", "pub", "private"]).optional().describe("Visibility filter."),
+        limit: z.number().int().min(1).max(200).optional().describe("Max results (default 50)."),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -382,7 +418,7 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
 
         for (const s of native) {
           const absPath = uriToPath(s.location.uri);
-          const relFile = relativeToRoot(root, absPath);
+          const relFile = relativeToCanonicalRoot(root, absPath);
           const startLine0 = s.location.range.start.line;
           const endLine0 = s.location.range.end.line;
           const startLine1 = startLine0 + 1;
@@ -392,6 +428,7 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
             if (fs.existsSync(absPath) && isInsideDir(absPath, root)) {
               const loaded = await getNormalizedSymbols(client, root, absPath, {
                 skipWorkspaceSync: true,
+                alreadyCanonical: true,
               });
               flatDocSyms = flattenSymbols(loaded.symbols);
               linesCache.set(absPath, splitLines(loaded.snapshot.content));
@@ -424,10 +461,10 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
 
           normalizedNative.push({
             name: s.name,
-            namePath,
+            ...(namePath !== s.name ? { namePath } : {}),
             kind: normKind,
             visibility: vis,
-            signature: matchedDocSym?.signature,
+            ...(matchedDocSym?.signature ? { signature: matchedDocSym.signature } : {}),
             file: relFile,
             line: matchedDocSym?.selectionLine ?? startLine1,
             column: matchedDocSym?.selectionColumn ?? s.location.range.start.character + 1,
@@ -436,20 +473,37 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
 
         return okJson({
           mode: "native-lsp",
-          query,
-          filesScanned: docSymsCache.size,
           totalMatches: normalizedNative.length,
-          truncated: normalizedNative.length > maxResults,
+          ...(normalizedNative.length > maxResults ? { truncated: true } : {}),
           symbols: normalizedNative.slice(0, maxResults),
         });
       }
 
       const files = await client.syncWorkspace();
+      const queryTokens = queryLower ? queryLower.split("/").filter(Boolean) : [];
+      const candidateFiles =
+        queryTokens.length === 0
+          ? files
+          : files.filter((file) => {
+              const relLower = relativeToCanonicalRoot(root, file).toLowerCase();
+              if (queryTokens.every((tok) => relLower.includes(tok))) {
+                return true;
+              }
+              const contentLower = (client.getOpenDocumentContent(file) ?? "").toLowerCase();
+              return queryTokens.every((tok) => contentLower.includes(tok));
+            });
+
+      const loadedFiles = await Promise.all(
+        candidateFiles.map((file) =>
+          getNormalizedSymbols(client, root, file, {
+            skipWorkspaceSync: true,
+            alreadyCanonical: true,
+          }),
+        ),
+      );
+
       const all: NormalizedSymbol[] = [];
-      for (const file of files) {
-        const { symbols } = await getNormalizedSymbols(client, root, file, {
-          skipWorkspaceSync: true,
-        });
+      for (const { symbols } of loadedFiles) {
         all.push(...flattenSymbols(symbols));
       }
 
@@ -478,16 +532,14 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
 
       return okJson({
         mode: "cached-documentSymbol-scan",
-        query,
-        filesScanned: files.length,
         totalMatches: matched.length,
-        truncated: matched.length > maxResults,
+        ...(matched.length > maxResults ? { truncated: true } : {}),
         symbols: matched.slice(0, maxResults).map((s) => ({
           name: s.name,
-          namePath: s.namePath,
+          ...(s.namePath !== s.name ? { namePath: s.namePath } : {}),
           kind: s.kind,
           visibility: s.visibility,
-          signature: s.signature,
+          ...(s.signature ? { signature: s.signature } : {}),
           file: s.file,
           line: s.selectionLine,
           column: s.selectionColumn,
@@ -502,15 +554,13 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
     {
       title: "Gleam Go To Definition",
       description:
-        "Jump to the definition of a Gleam function, type, variant, record field, or variable, returning the target location and full definition snippet (including installed dependencies in build/packages).",
+        "Jump to a symbol's definition with its snippet, including installed packages in build/packages.",
       inputSchema: {
-        file_path: z.string().describe("Path to the source .gleam file."),
-        symbol: nonEmptySymbolSchema.describe(
-          "Identifier or qualified expression to locate (e.g. `guest`, `user.guest`, `u.name`, `Role/Admin`).",
-        ),
-        line: z.number().int().min(1).optional().describe("1-based line number."),
-        column: z.number().int().min(1).optional().describe("1-based column number."),
-        project_root: z.string().optional().describe("Optional Gleam project root directory."),
+        file_path: z.string().describe("Path to .gleam file."),
+        symbol: nonEmptySymbolSchema.describe("Identifier or qualified call (e.g. `path.add`)."),
+        line: z.number().int().min(1).optional().describe("1-based line."),
+        column: z.number().int().min(1).optional().describe("1-based column."),
+        project_root: z.string().optional().describe("Project root."),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -525,6 +575,7 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
 
       const rawLocations = await client.definition(absolutePath, resolved.position, {
         skipSync: true,
+        alreadyCanonical: true,
       });
       const definitions = await buildDefinitionResults(
         rawLocations,
@@ -534,12 +585,6 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
       );
 
       return okJson({
-        queryPosition: {
-          file: relativeToRoot(root, absolutePath),
-          line: resolved.line,
-          column: resolved.column,
-          matchedBy: resolved.matchedBy,
-        },
         count: definitions.length,
         definitions,
       });
@@ -550,17 +595,14 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
   server.registerTool(
     "gleam_type_definition",
     {
-      title: "Gleam Go To Type Definition",
-      description:
-        "Jump from a Gleam variable, parameter, field, or expression to the definition of its type.",
+      title: "Gleam Type Definition",
+      description: "Jump from a value, field, or expression to its type definition.",
       inputSchema: {
-        file_path: z.string().describe("Path to the source .gleam file."),
-        symbol: nonEmptySymbolSchema.describe(
-          "Identifier or qualified expression on the target line or in the file.",
-        ),
-        line: z.number().int().min(1).optional().describe("1-based line number."),
-        column: z.number().int().min(1).optional().describe("1-based column number."),
-        project_root: z.string().optional().describe("Optional Gleam project root directory."),
+        file_path: z.string().describe("Path to .gleam file."),
+        symbol: nonEmptySymbolSchema.describe("Identifier or expression."),
+        line: z.number().int().min(1).optional().describe("1-based line."),
+        column: z.number().int().min(1).optional().describe("1-based column."),
+        project_root: z.string().optional().describe("Project root."),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -575,6 +617,7 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
 
       const rawLocations = await client.typeDefinition(absolutePath, resolved.position, {
         skipSync: true,
+        alreadyCanonical: true,
       });
       if (rawLocations === null) {
         return okJson({
@@ -592,12 +635,6 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
       );
       return okJson({
         supported: true,
-        queryPosition: {
-          file: relativeToRoot(root, absolutePath),
-          line: resolved.line,
-          column: resolved.column,
-          matchedBy: resolved.matchedBy,
-        },
         count: definitions.length,
         definitions,
       });
@@ -609,19 +646,18 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
     "gleam_hover",
     {
       title: "Gleam Hover Type & Docs",
-      description:
-        "Get the inferred Gleam type signature and doc comment for a symbol or expression.",
+      description: "Get the inferred Gleam type signature and doc comment for a symbol.",
       inputSchema: {
-        file_path: z.string().describe("Path to the source .gleam file."),
-        symbol: nonEmptySymbolSchema.describe("Identifier or qualified expression to inspect."),
-        line: z.number().int().min(1).optional().describe("1-based line number."),
-        column: z.number().int().min(1).optional().describe("1-based column number."),
-        project_root: z.string().optional().describe("Optional Gleam project root directory."),
+        file_path: z.string().describe("Path to .gleam file."),
+        symbol: nonEmptySymbolSchema.describe("Identifier or qualified expression."),
+        line: z.number().int().min(1).optional().describe("1-based line."),
+        column: z.number().int().min(1).optional().describe("1-based column."),
+        project_root: z.string().optional().describe("Project root."),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
     withToolErrorHandling(async ({ file_path, symbol, line, column, project_root }) => {
-      const { root, absolutePath, client, resolved } = await resolveTargetPosition({
+      const { absolutePath, client, resolved } = await resolveTargetPosition({
         file_path,
         project_root,
         symbol,
@@ -629,30 +665,19 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
         column,
       });
 
-      const hover = await client.hover(absolutePath, resolved.position, { skipSync: true });
+      const hover = await client.hover(absolutePath, resolved.position, {
+        skipSync: true,
+        alreadyCanonical: true,
+      });
       if (!hover) {
-        return okJson({
-          found: false,
-          queryPosition: {
-            file: relativeToRoot(root, absolutePath),
-            line: resolved.line,
-            column: resolved.column,
-            matchedBy: resolved.matchedBy,
-          },
-        });
+        return okJson({ found: false });
       }
 
       const formatted = formatHover(hover);
       return okJson({
         found: true,
-        queryPosition: {
-          file: relativeToRoot(root, absolutePath),
-          line: resolved.line,
-          column: resolved.column,
-          matchedBy: resolved.matchedBy,
-        },
-        type: formatted.type,
-        docs: formatted.docs,
+        ...(formatted.type !== undefined ? { type: formatted.type } : {}),
+        ...(formatted.docs !== undefined ? { docs: formatted.docs } : {}),
       });
     }),
   );
@@ -663,24 +688,15 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
     {
       title: "Gleam Find References",
       description:
-        "Find all references to a function, type, variant, record field, constant, or variable across the project. Preserves single-line and multi-line import references and accurately honors include_declaration=false.",
+        "Find all cross-file references to a Gleam symbol (including imports and tests) with enclosing symbol context.",
       inputSchema: {
-        file_path: z.string().describe("Path to the source .gleam file."),
-        symbol: nonEmptySymbolSchema.describe("Identifier or symbol name path to locate."),
-        line: z.number().int().min(1).optional().describe("1-based line number."),
-        column: z.number().int().min(1).optional().describe("1-based column number."),
-        include_declaration: z
-          .boolean()
-          .optional()
-          .describe("Whether to include the symbol's own declaration site (default: true)."),
-        limit: z
-          .number()
-          .int()
-          .min(1)
-          .max(500)
-          .optional()
-          .describe("Maximum reference entries to return (default: 200)."),
-        project_root: z.string().optional().describe("Optional Gleam project root directory."),
+        file_path: z.string().describe("Path to .gleam file."),
+        symbol: nonEmptySymbolSchema.describe("Symbol name or Type/Variant path."),
+        line: z.number().int().min(1).optional().describe("1-based line."),
+        column: z.number().int().min(1).optional().describe("1-based column."),
+        include_declaration: z.boolean().optional().describe("Include declaration (default true)."),
+        limit: z.number().int().min(1).max(500).optional().describe("Max entries (default 200)."),
+        project_root: z.string().optional().describe("Project root."),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -695,19 +711,21 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
             symbol,
             line,
             column,
+            needSymbols: true,
           });
 
-        const rawRefs = await client.references(
-          absolutePath,
-          resolved.position,
-          includeDeclaration,
-          { skipSync: true },
-        );
+        // Pipeline references + definition concurrently (gleam lsp ignores includeDeclaration=false).
+        const [rawRefs, declLocations] = await Promise.all([
+          client.references(absolutePath, resolved.position, includeDeclaration, {
+            skipSync: true,
+            alreadyCanonical: true,
+          }),
+          client.definition(absolutePath, resolved.position, {
+            skipSync: true,
+            alreadyCanonical: true,
+          }),
+        ]);
 
-        // Identify declaration spans because gleam lsp ignores includeDeclaration=false.
-        const declLocations = await client.definition(absolutePath, resolved.position, {
-          skipSync: true,
-        });
         const declRangesByUri = new Map<string, LspRange[]>();
         const addDeclRange = (uri: string, range: LspRange) => {
           const canonUri = pathToUri(uriToPath(uri));
@@ -721,7 +739,7 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
           addDeclRange(parts.uri, parts.range);
         }
 
-        const queryUri = pathToUri(absolutePath);
+        const queryUri = canonicalPathToUri(absolutePath);
         for (const sym of flattenSymbols(queryDocSymbols)) {
           if (
             sym.selectionLine === resolved.line &&
@@ -740,8 +758,6 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
 
         // For local variables / function parameters queried on their own declaration,
         // gleam lsp returns empty definition and locals are absent from documentSymbol.
-        // If sibling references exist, probe definition from a sibling; if only the
-        // queried binding itself was returned, it is an unused declaration.
         if (declRangesByUri.size === 0 && rawRefs.length > 0) {
           const queryPointRange: LspRange = {
             start: resolved.position,
@@ -756,6 +772,7 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
             if (fs.existsSync(sibAbs)) {
               const inferred = await client.definition(sibAbs, sibling.range.start, {
                 skipSync: true,
+                alreadyCanonical: true,
               });
               for (const loc of inferred) {
                 const parts = extractLocationParts(loc);
@@ -773,33 +790,41 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
           }
         }
 
-        const fileCache = new Map<string, { lines: string[]; symbols: NormalizedSymbol[] }>();
-        const entries: ReferenceEntry[] = [];
+        const keptRefs: Array<{ refAbs: string; ref: (typeof rawRefs)[number]; isDeclaration: boolean }> = [];
+        const uniqueFiles = new Set<string>();
 
         for (const ref of rawRefs) {
           const refAbs = uriToPath(ref.uri);
-          // Defensively skip non-existent files.
           if (!fs.existsSync(refAbs)) {
             continue;
           }
-
-          const refCanonUri = pathToUri(refAbs);
+          const refCanonUri = canonicalPathToUri(refAbs);
           const declRanges = declRangesByUri.get(refCanonUri) ?? [];
           const isDeclaration = declRanges.some((dr) => rangesOverlap(ref.range, dr));
-
           if (!includeDeclaration && isDeclaration) {
             continue;
           }
+          keptRefs.push({ refAbs, ref, isDeclaration });
+          uniqueFiles.add(refAbs);
+        }
 
-          let info = fileCache.get(refAbs);
-          if (!info) {
+        const fileCache = new Map<string, { lines: string[]; symbols: NormalizedSymbol[] }>();
+        await Promise.all(
+          Array.from(uniqueFiles).map(async (refAbs) => {
             const loaded = await getNormalizedSymbols(client, root, refAbs, {
               skipWorkspaceSync: true,
+              alreadyCanonical: true,
             });
-            info = { lines: splitLines(loaded.snapshot.content), symbols: loaded.symbols };
-            fileCache.set(refAbs, info);
-          }
+            fileCache.set(refAbs, {
+              lines: splitLines(loaded.snapshot.content),
+              symbols: loaded.symbols,
+            });
+          }),
+        );
 
+        const entries: ReferenceEntry[] = [];
+        for (const { refAbs, ref, isDeclaration } of keptRefs) {
+          const info = fileCache.get(refAbs)!;
           const line1 = ref.range.start.line + 1;
           const col1 = ref.range.start.character + 1;
           const lineText = info.lines[ref.range.start.line] ?? "";
@@ -809,14 +834,12 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
             : findEnclosingSymbol(info.symbols, line1, col1)?.namePath;
 
           entries.push({
-            file: relativeToRoot(root, refAbs),
+            file: relativeToCanonicalRoot(root, refAbs),
             line: line1,
             column: col1,
-            endLine: ref.range.end.line + 1,
-            endColumn: ref.range.end.character + 1,
-            enclosingSymbol: enclosing,
-            isImport: importFlag,
-            isDeclaration,
+            ...(enclosing !== undefined ? { enclosingSymbol: enclosing } : {}),
+            ...(importFlag ? { isImport: true as const } : {}),
+            ...(isDeclaration ? { isDeclaration: true as const } : {}),
             lineText: lineText.trim(),
           });
         }
@@ -829,15 +852,8 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
         const page = entries.slice(0, maxResults);
 
         return okJson({
-          queryPosition: {
-            file: relativeToRoot(root, absolutePath),
-            line: resolved.line,
-            column: resolved.column,
-            matchedBy: resolved.matchedBy,
-          },
-          includeDeclaration,
           totalMatches: entries.length,
-          truncated,
+          ...(truncated ? { truncated: true } : {}),
           count: page.length,
           references: page,
         });
@@ -851,25 +867,16 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
     {
       title: "Gleam Diagnostics",
       description:
-        "Check a Gleam project or single file for compiler errors and warnings. Uses native pull diagnostics if supported by gleam lsp (when no target is specified), otherwise runs `gleam check` directly with a missing-dependency preflight to avoid surprise network fetches.",
+        "Run compiler diagnostics for the project or one file (offline by default). Pass target='all' to check both Erlang and JavaScript.",
       inputSchema: {
-        project_root: z.string().optional().describe("Optional Gleam project root directory."),
-        file_path: z.string().optional().describe("Optional .gleam file to filter diagnostics to."),
+        project_root: z.string().optional().describe("Project root."),
+        file_path: z.string().optional().describe("Filter diagnostics to one .gleam file."),
         target: z
-          .enum(["erlang", "javascript"])
+          .enum(["erlang", "javascript", "all"])
           .optional()
-          .describe("Optional compilation target for `gleam check`."),
-        allow_network: z
-          .boolean()
-          .optional()
-          .describe("Allow `gleam check` to download missing Hex dependencies if build/packages is incomplete (default: false)."),
-        limit: z
-          .number()
-          .int()
-          .min(1)
-          .max(200)
-          .optional()
-          .describe("Maximum diagnostics to return (default: 100)."),
+          .describe("Compilation target (erlang, javascript, or all)."),
+        allow_network: z.boolean().optional().describe("Allow downloading missing Hex deps (default false)."),
+        limit: z.number().int().min(1).max(200).optional().describe("Max diagnostics (default 100)."),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -897,17 +904,20 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
       const page = res.diagnostics.slice(0, maxResults);
 
       return okJson({
-        projectRoot: root,
         mode: res.mode,
         ok: res.ok,
         projectOk: res.projectOk,
         durationMs: res.durationMs,
         errorCount: res.diagnostics.filter((d) => d.severity === "error").length,
         warningCount: res.diagnostics.filter((d) => d.severity === "warning").length,
-        otherFilesErrorCount: res.otherFilesErrorCount,
-        otherFilesWarningCount: res.otherFilesWarningCount,
+        ...(absFile !== undefined
+          ? {
+              otherFilesErrorCount: res.otherFilesErrorCount,
+              otherFilesWarningCount: res.otherFilesWarningCount,
+            }
+          : {}),
         totalDiagnostics: res.diagnostics.length,
-        truncated,
+        ...(truncated ? { truncated: true } : {}),
         diagnostics: page,
       });
     }),
@@ -918,16 +928,15 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
     "gleam_code_actions",
     {
       title: "Gleam Code Actions",
-      description:
-        "List available LSP quick fixes and refactors at a position or range in a .gleam file, returning stable action_id handles bound to the current document version.",
+      description: "List LSP quick fixes and refactors at a position or range with version-bound action_id handles.",
       inputSchema: {
-        file_path: z.string().describe("Path to the source .gleam file."),
-        symbol: nonEmptySymbolSchema.describe("Optional symbol to target."),
-        line: z.number().int().min(1).optional().describe("1-based start line."),
-        column: z.number().int().min(1).optional().describe("1-based start column."),
-        end_line: z.number().int().min(1).optional().describe("Optional 1-based end line."),
-        end_column: z.number().int().min(1).optional().describe("Optional 1-based end column."),
-        project_root: z.string().optional().describe("Optional Gleam project root directory."),
+        file_path: z.string().describe("Path to .gleam file."),
+        symbol: nonEmptySymbolSchema.describe("Target symbol."),
+        line: z.number().int().min(1).optional().describe("Start line."),
+        column: z.number().int().min(1).optional().describe("Start column."),
+        end_line: z.number().int().min(1).optional().describe("End line."),
+        end_column: z.number().int().min(1).optional().describe("End column."),
+        project_root: z.string().optional().describe("Project root."),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -963,6 +972,7 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
           .filter((d) => rangesOverlap(d.range, range));
         const actions = await client.codeActions(absolutePath, range, rangeDiags, {
           skipSync: true,
+          alreadyCanonical: true,
         });
 
         if (client.workspaceRevision !== preRevision) {
@@ -987,8 +997,8 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
             action_id: actionId,
             index,
             title: a.title,
-            kind: a.kind,
-            isPreferred: Boolean(a.isPreferred),
+            ...(a.kind !== undefined ? { kind: a.kind } : {}),
+            ...(a.isPreferred ? { isPreferred: true } : {}),
             hasEdit: Boolean(a.edit),
           };
         });
@@ -996,12 +1006,6 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
         return okJson({
           file: relativePath,
           documentVersion: snapshot.version,
-          range: {
-            startLine: range.start.line + 1,
-            startColumn: range.start.character + 1,
-            endLine: range.end.line + 1,
-            endColumn: range.end.character + 1,
-          },
           count: listed.length,
           actions: listed,
         });
@@ -1014,14 +1018,10 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
     "gleam_packages",
     {
       title: "Gleam Installed Packages",
-      description:
-        "List dependencies declared in gleam.toml / manifest.toml and installed offline under build/packages or local path dependencies, along with their module lists.",
+      description: "List declared and offline-installed packages (build/packages and local deps) with module lists.",
       inputSchema: {
-        project_root: z.string().optional().describe("Optional Gleam project root directory."),
-        include_modules: z
-          .boolean()
-          .optional()
-          .describe("Whether to include module name lists for each installed package (default: true)."),
+        project_root: z.string().optional().describe("Project root."),
+        include_modules: z.boolean().optional().describe("Include module lists (default true)."),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -1030,13 +1030,12 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
       const showModules = include_modules ?? true;
       const packages = listInstalledPackages(root);
       return okJson({
-        projectRoot: root,
         count: packages.length,
         packages: packages.map((p) => ({
           name: p.name,
-          version: p.version,
+          ...(p.version !== undefined ? { version: p.version } : {}),
           source: p.source,
-          isDev: p.isDev,
+          ...(p.isDev ? { isDev: true } : {}),
           moduleCount: p.modules.length,
           ...(showModules ? { modules: p.modules } : {}),
         })),
@@ -1048,22 +1047,18 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
   server.registerTool(
     "gleam_package_search",
     {
-      title: "Gleam Package API & Docs Search",
-      description:
-        "Search public functions, types, opaque types, type aliases, constants, and doc comments across installed Hex packages in build/packages offline, or inspect a single dependency module's public API.",
+      title: "Gleam Package API Search",
+      description: "Search public APIs and docs across installed packages in build/packages offline.",
       inputSchema: {
-        query: z
-          .string()
-          .optional()
-          .describe("Substring to match against package, module, symbol name, signature, or doc comments."),
-        package_name: z.string().optional().describe("Restrict search to a specific package (e.g. `gleam_stdlib`)."),
-        module_name: z.string().optional().describe("Restrict search to a specific module (e.g. `gleam/list`)."),
+        query: z.string().optional().describe("Substring match on package, module, symbol, or docs."),
+        package_name: z.string().optional().describe("Package filter."),
+        module_name: z.string().optional().describe("Module filter."),
         kind: z
           .enum(["function", "type", "opaque_type", "type_alias", "constant"])
           .optional()
-          .describe("Optional declaration kind filter."),
-        limit: z.number().int().min(1).max(200).optional().describe("Maximum results to return (default: 40)."),
-        project_root: z.string().optional().describe("Optional Gleam project root directory."),
+          .describe("Kind filter."),
+        limit: z.number().int().min(1).max(200).optional().describe("Max results (default 40)."),
+        project_root: z.string().optional().describe("Project root."),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
@@ -1078,12 +1073,11 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
         limit: limit ?? 40,
       });
       return okJson({
-        projectRoot: root,
         packagesSearched: res.packagesSearched,
         modulesSearched: res.modulesSearched,
-        moduleDocs: res.moduleDocs,
+        ...(res.moduleDocs !== undefined ? { moduleDocs: res.moduleDocs } : {}),
         count: res.results.length,
-        truncated: res.truncated,
+        ...(res.truncated ? { truncated: true } : {}),
         results: res.results,
       });
     }),
@@ -1096,91 +1090,148 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
       {
         title: "Gleam Rename Symbol",
         description:
-          "Type-aware cross-file rename of a Gleam function, variable, type, variant, or record field via gleam lsp. Serializes mutations, validates document snapshots against disk, and supports dry_run preview.",
+          "Rename a Gleam symbol and all workspace references (src/, test/, imports) via gleam lsp, preserving comments, formatting, and unrelated symbols. Pass file_path, symbol ('add', 'Subtree', or 'Type/Variant'), and new_name directly; line/column are optional.",
         inputSchema: {
-          file_path: z.string().describe("Path to the source .gleam file."),
+          file_path: z.string().describe("Path to .gleam file."),
           new_name: z.string().trim().min(1).describe("New identifier name."),
-          symbol: nonEmptySymbolSchema.describe("Symbol name or path to rename."),
-          line: z.number().int().min(1).optional().describe("1-based line number."),
-          column: z.number().int().min(1).optional().describe("1-based column number."),
-          dry_run: z.boolean().optional().describe("Preview edits without writing to disk (default: false)."),
-          project_root: z.string().optional().describe("Optional Gleam project root directory."),
+          symbol: nonEmptySymbolSchema.describe("Symbol name (e.g. 'add', 'Subtree') or 'Type/Variant' if ambiguous."),
+          line: z.number().int().min(1).optional().describe("1-based line (optional)."),
+          column: z.number().int().min(1).optional().describe("1-based column (optional)."),
+          dry_run: z.boolean().optional().describe("Preview without writing."),
+          check: z.boolean().optional().describe("Run compiler check after applying."),
+          project_root: z.string().optional().describe("Project root."),
         },
         annotations: WRITE_ANNOTATIONS,
       },
-      withToolErrorHandling(async ({ file_path, new_name, symbol, line, column, dry_run, project_root }) => {
-        const { root } = resolveProjectFile(
-          file_path,
-          project_root ?? defaultProjectRoot,
-          { allowBuildPackages: false, mustExist: true, requireGleamExt: true },
-        );
-        const client = lspManager.getClient(root);
-
-        return client.withWorkspaceLock(async () => {
-          const {
-            absolutePath,
-            workspaceRevision: preRevision,
-            snapshots,
-            resolved,
-          } = await resolveTargetPosition({
+      withToolErrorHandling(
+        async ({ file_path, new_name, symbol, line, column, dry_run, check, project_root }) => {
+          const { root } = resolveProjectFile(
             file_path,
-            project_root: root,
-            symbol,
-            line,
-            column,
-          });
+            project_root ?? defaultProjectRoot,
+            { allowBuildPackages: false, mustExist: true, requireGleamExt: true },
+          );
+          const client = lspManager.getClient(root);
 
-          if (!client.hasCapability("renameProvider")) {
-            throw new Error("Installed gleam lsp does not advertise renameProvider.");
-          }
-
-          const prepared = await client.prepareRename(absolutePath, resolved.position, {
-            skipSync: true,
-          });
-          if (client.workspaceRevision !== preRevision) {
-            throw new Error(
-              "Workspace changed while gleam lsp was preparing rename. Retry gleam_rename.",
-            );
-          }
-          const renameCap = client.capabilities.renameProvider;
-          if (typeof renameCap === "object" && renameCap?.prepareProvider && prepared === null) {
-            throw new Error(
-              `Symbol at ${relativeToRoot(root, absolutePath)}:${resolved.line}:${resolved.column} cannot be renamed.`,
-            );
-          }
-
-          const edit = await client.rename(absolutePath, resolved.position, new_name, {
-            skipSync: true,
-          });
-          if (client.workspaceRevision !== preRevision) {
-            throw new Error(
-              "Workspace changed while gleam lsp was computing rename edits. Retry gleam_rename.",
-            );
-          }
-          if (!edit) {
-            return okJson({
-              renamed: false,
-              message: "gleam lsp returned no edits for rename.",
+          return client.withWorkspaceLock(async () => {
+            const {
+              absolutePath,
+              workspaceRevision: preRevision,
+              snapshots,
+              resolved,
+            } = await resolveTargetPosition({
+              file_path,
+              project_root: root,
+              symbol,
+              line,
+              column,
             });
-          }
 
-          const summary = await applyWorkspaceEdit({
-            edit,
-            projectRoot: root,
-            client,
-            dryRun: Boolean(dry_run),
-            snapshots,
+            if (!client.hasCapability("renameProvider")) {
+              throw new Error("Installed gleam lsp does not advertise renameProvider.");
+            }
+
+            const prepared = await client.prepareRename(absolutePath, resolved.position, {
+              skipSync: true,
+              alreadyCanonical: true,
+            });
+            if (client.workspaceRevision !== preRevision) {
+              throw new Error(
+                "Workspace changed while gleam lsp was preparing rename. Retry gleam_rename.",
+              );
+            }
+            const renameCap = client.capabilities.renameProvider;
+            if (typeof renameCap === "object" && renameCap?.prepareProvider && prepared === null) {
+              throw new Error(
+                `Symbol at ${relativeToCanonicalRoot(root, absolutePath)}:${resolved.line}:${resolved.column} cannot be renamed.`,
+              );
+            }
+
+            const edit = await client.rename(absolutePath, resolved.position, new_name, {
+              skipSync: true,
+              alreadyCanonical: true,
+            });
+            if (client.workspaceRevision !== preRevision) {
+              throw new Error(
+                "Workspace changed while gleam lsp was computing rename edits. Retry gleam_rename.",
+              );
+            }
+            if (!edit) {
+              return okJson({
+                renamed: false,
+                message: "gleam lsp returned no edits for rename.",
+              });
+            }
+
+            const isDryRun = Boolean(dry_run);
+            const summary = await applyWorkspaceEdit({
+              edit,
+              projectRoot: root,
+              client,
+              dryRun: isDryRun,
+              snapshots,
+              includePreview: isDryRun,
+            });
+            if (!isDryRun && summary.changedFiles > 0) {
+              symbolCache.clear();
+            }
+
+            let diagnosticsSummary:
+              | {
+                  ok: boolean;
+                  errorCount?: number;
+                  warningCount?: number;
+                  diagnostics?: unknown[];
+                  error?: string;
+                }
+              | undefined;
+            if (check && !isDryRun) {
+              try {
+                const diag = await runDiagnostics({
+                  client,
+                  gleamBin,
+                  projectRoot: root,
+                  allowNetwork: false,
+                });
+                const errorCount = diag.diagnostics.filter((d) => d.severity === "error").length;
+                const warningCount = diag.diagnostics.filter((d) => d.severity === "warning").length;
+                diagnosticsSummary = {
+                  ok: diag.projectOk,
+                  errorCount,
+                  warningCount,
+                  ...(diag.diagnostics.length > 0 ? { diagnostics: diag.diagnostics.slice(0, 20) } : {}),
+                };
+              } catch (diagErr) {
+                diagnosticsSummary = {
+                  ok: false,
+                  error: diagErr instanceof Error ? diagErr.message : String(diagErr),
+                };
+              }
+            }
+
+            const compactFiles = isDryRun
+              ? summary.files.map((f) => ({
+                  file: f.file,
+                  editCount: f.editCount,
+                  lines: (f.preview ?? []).map((p) => p.startLine),
+                }))
+              : summary.files.map((f) => ({
+                  file: f.file,
+                  editCount: f.editCount,
+                }));
+
+            return okJson({
+              renamed: !isDryRun && summary.changedFiles > 0,
+              newName: new_name,
+              ...(isDryRun ? { dryRun: true } : {}),
+              changedFiles: summary.changedFiles,
+              totalEdits: summary.totalEdits,
+              files: compactFiles,
+              ...(summary.syncWarnings.length > 0 ? { syncWarnings: summary.syncWarnings } : {}),
+              ...(diagnosticsSummary ? { diagnostics: diagnosticsSummary } : {}),
+            });
           });
-          if (!dry_run && summary.changedFiles > 0) {
-            symbolCache.clear();
-          }
-          return okJson({
-            renamed: !dry_run && summary.changedFiles > 0,
-            newName: new_name,
-            ...summary,
-          });
-        });
-      }),
+        },
+      ),
     );
 
     // 13. gleam_apply_code_action
@@ -1188,32 +1239,18 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
       "gleam_apply_code_action",
       {
         title: "Gleam Apply Code Action",
-        description:
-          "Apply a code action returned by gleam_code_actions using its stable action_id (preferred, rejects stale documents) or by exact/unique title. Supports dry_run preview.",
+        description: "Apply a code action by action_id from gleam_code_actions or unique title.",
         inputSchema: {
-          action_id: z
-            .string()
-            .trim()
-            .min(1)
-            .optional()
-            .describe("Stable action_id returned by gleam_code_actions."),
-          file_path: z
-            .string()
-            .optional()
-            .describe("Path to the source .gleam file (required when selecting by title instead of action_id)."),
-          title: z
-            .string()
-            .trim()
-            .min(1)
-            .optional()
-            .describe("Exact or uniquely matching title of the code action."),
-          symbol: nonEmptySymbolSchema.describe("Optional symbol to target when selecting by title."),
-          line: z.number().int().min(1).optional().describe("1-based start line (for title selection)."),
-          column: z.number().int().min(1).optional().describe("1-based start column (for title selection)."),
-          end_line: z.number().int().min(1).optional().describe("Optional 1-based end line (for title selection)."),
-          end_column: z.number().int().min(1).optional().describe("Optional 1-based end column (for title selection)."),
-          dry_run: z.boolean().optional().describe("Preview edits without writing to disk (default: false)."),
-          project_root: z.string().optional().describe("Optional Gleam project root directory."),
+          action_id: z.string().trim().min(1).optional().describe("Handle from gleam_code_actions."),
+          file_path: z.string().optional().describe("Path to .gleam file (title mode)."),
+          title: z.string().trim().min(1).optional().describe("Exact or unique action title."),
+          symbol: nonEmptySymbolSchema.describe("Target symbol."),
+          line: z.number().int().min(1).optional().describe("Start line."),
+          column: z.number().int().min(1).optional().describe("Start column."),
+          end_line: z.number().int().min(1).optional().describe("End line."),
+          end_column: z.number().int().min(1).optional().describe("End column."),
+          dry_run: z.boolean().optional().describe("Preview without writing."),
+          project_root: z.string().optional().describe("Project root."),
         },
         annotations: WRITE_ANNOTATIONS,
       },
@@ -1234,6 +1271,8 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
             throw new Error("Provide `action_id` (from gleam_code_actions) or `title` with `file_path`.");
           }
 
+          const isDryRun = Boolean(dry_run);
+
           if (action_id !== undefined) {
             const stored = storedActions.get(action_id);
             if (!stored) {
@@ -1245,7 +1284,9 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
             return client.withWorkspaceLock(async () => {
               // Re-sync and verify the document/workspace has not changed since listing.
               await client.syncWorkspace();
-              const currentSnap = client.getDocumentSnapshot(stored.absFile);
+              const currentSnap = client.getDocumentSnapshot(stored.absFile, {
+                alreadyCanonical: true,
+              });
               if (
                 !currentSnap ||
                 currentSnap.version !== stored.documentVersion ||
@@ -1263,17 +1304,22 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
                 edit: stored.edit,
                 projectRoot: stored.root,
                 client,
-                dryRun: Boolean(dry_run),
+                dryRun: isDryRun,
                 snapshots: stored.snapshots,
+                includePreview: isDryRun,
               });
-              if (!dry_run && summary.changedFiles > 0) {
+              if (!isDryRun && summary.changedFiles > 0) {
                 storedActions.delete(action_id);
                 symbolCache.clear();
               }
               return okJson({
-                applied: !dry_run && summary.changedFiles > 0,
+                applied: !isDryRun && summary.changedFiles > 0,
                 actionTitle: stored.title,
-                ...summary,
+                ...(isDryRun ? { dryRun: true } : {}),
+                changedFiles: summary.changedFiles,
+                totalEdits: summary.totalEdits,
+                files: summary.files,
+                ...(summary.syncWarnings.length > 0 ? { syncWarnings: summary.syncWarnings } : {}),
               });
             });
           }
@@ -1317,6 +1363,7 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
               .filter((d) => rangesOverlap(d.range, range));
             const actions = await client.codeActions(absolutePath, range, rangeDiags, {
               skipSync: true,
+              alreadyCanonical: true,
             });
             if (client.workspaceRevision !== preRevision) {
               throw new Error(
@@ -1351,17 +1398,22 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
               edit: chosen.edit,
               projectRoot: root,
               client,
-              dryRun: Boolean(dry_run),
+              dryRun: isDryRun,
               snapshots: preSnapshots,
+              includePreview: isDryRun,
             });
-            if (!dry_run && summary.changedFiles > 0) {
+            if (!isDryRun && summary.changedFiles > 0) {
               symbolCache.clear();
             }
 
             return okJson({
-              applied: !dry_run && summary.changedFiles > 0,
+              applied: !isDryRun && summary.changedFiles > 0,
               actionTitle: chosen.title,
-              ...summary,
+              ...(isDryRun ? { dryRun: true } : {}),
+              changedFiles: summary.changedFiles,
+              totalEdits: summary.totalEdits,
+              files: summary.files,
+              ...(summary.syncWarnings.length > 0 ? { syncWarnings: summary.syncWarnings } : {}),
             });
           });
         },
@@ -1373,12 +1425,11 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
       "gleam_format",
       {
         title: "Gleam Format File",
-        description:
-          "Format a .gleam file using gleam lsp's built-in formatter. Validates file content against disk before writing and supports dry_run check mode.",
+        description: "Format a .gleam file with gleam lsp's built-in formatter.",
         inputSchema: {
-          file_path: z.string().describe("Path to the .gleam file to format."),
-          dry_run: z.boolean().optional().describe("Check if formatting changes are needed without writing (default: false)."),
-          project_root: z.string().optional().describe("Optional Gleam project root directory."),
+          file_path: z.string().describe("Path to .gleam file."),
+          dry_run: z.boolean().optional().describe("Check formatting without writing (default false)."),
+          project_root: z.string().optional().describe("Project root."),
         },
         annotations: WRITE_ANNOTATIONS,
       },
@@ -1391,7 +1442,7 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
         const client = lspManager.getClient(root);
 
         return client.withWorkspaceLock(async () => {
-          const preSnap = await client.syncFile(absolutePath);
+          const preSnap = await client.syncFile(absolutePath, { alreadyCanonical: true });
           const preRevision = client.workspaceRevision;
           const { supported, snapshot, edits } = await client.formatting(absolutePath);
           if (!supported) {
@@ -1423,18 +1474,19 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
               projectRoot: root,
               client,
               dryRun: false,
-              snapshots: new Map([[canonicalizePath(absolutePath), snapshot]]),
+              snapshots: new Map([[absolutePath, snapshot]]),
+              includePreview: false,
             });
             syncWarnings.push(...summary.syncWarnings);
-            symbolCache.delete(canonicalizePath(absolutePath));
+            symbolCache.delete(absolutePath);
           }
 
           return okJson({
             file: relativePath,
-            dryRun: Boolean(dry_run),
+            ...(dry_run ? { dryRun: true } : {}),
             changed,
             editCount: edits.length,
-            syncWarnings,
+            ...(syncWarnings.length > 0 ? { syncWarnings } : {}),
           });
         });
       }),
@@ -1452,6 +1504,51 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
   };
 }
 
+interface CompactOutlineSymbol {
+  name: string;
+  namePath?: string;
+  kind: string;
+  visibility?: string;
+  signature?: string;
+  line: number;
+  endLine?: number;
+  body?: string;
+  children?: CompactOutlineSymbol[];
+}
+
+function formatOutlineSymbol(
+  sym: NormalizedSymbol,
+  lines: string[] | undefined,
+  includeNestedPath: boolean,
+): CompactOutlineSymbol {
+  const out: CompactOutlineSymbol = {
+    name: sym.name,
+    kind: sym.kind,
+    line: sym.selectionLine,
+  };
+  if (includeNestedPath && sym.namePath !== sym.name) {
+    out.namePath = sym.namePath;
+  }
+  if (sym.visibility !== "unknown") {
+    out.visibility = sym.visibility;
+  }
+  if (sym.signature !== undefined && sym.signature.length > 0) {
+    out.signature = sym.signature;
+  }
+  if (sym.endLine !== sym.selectionLine) {
+    out.endLine = sym.endLine;
+  }
+  if (lines !== undefined) {
+    const startIdx = Math.max(0, sym.startLine - 1);
+    const endIdx = Math.min(lines.length, sym.endLine);
+    out.body = lines.slice(startIdx, endIdx).join("\n");
+  }
+  if (sym.children.length > 0) {
+    out.children = sym.children.map((c) => formatOutlineSymbol(c, undefined, false));
+  }
+  return out;
+}
+
 async function buildDefinitionResults(
   rawLocations: Array<Parameters<typeof extractLocationParts>[0]>,
   root: string,
@@ -1460,14 +1557,14 @@ async function buildDefinitionResults(
     client: GleamLspClient,
     projectRoot: string,
     absFile: string,
-    options?: { skipWorkspaceSync?: boolean },
+    options?: { skipWorkspaceSync?: boolean; alreadyCanonical?: boolean },
   ) => Promise<{ snapshot: DocumentSnapshot; symbols: NormalizedSymbol[] }>,
 ) {
   const results = [];
   for (const loc of rawLocations) {
     const { uri, range } = extractLocationParts(loc);
     const absPath = uriToPath(uri);
-    const relPath = relativeToRoot(root, absPath);
+    const relPath = relativeToCanonicalRoot(root, absPath);
     const targetLine = range.start.line + 1;
     const targetCol = range.start.character + 1;
     const insideWorkspaceSource =
@@ -1478,7 +1575,10 @@ async function buildDefinitionResults(
       let content: string;
       let symbols: NormalizedSymbol[] = [];
       if (insideWorkspaceSource) {
-        const loaded = await loadSymbols(client, root, absPath, { skipWorkspaceSync: true });
+        const loaded = await loadSymbols(client, root, absPath, {
+          skipWorkspaceSync: true,
+          alreadyCanonical: true,
+        });
         content = loaded.snapshot.content;
         symbols = loaded.symbols;
       } else {
@@ -1491,10 +1591,14 @@ async function buildDefinitionResults(
       file: relPath,
       line: targetLine,
       column: targetCol,
-      isDependency: !insideWorkspaceSource,
-      snippetStartLine: snippetInfo?.startLine,
-      snippetEndLine: snippetInfo?.endLine,
-      snippet: snippetInfo?.snippet,
+      ...(insideWorkspaceSource ? {} : { isDependency: true }),
+      ...(snippetInfo
+        ? {
+            snippetStartLine: snippetInfo.startLine,
+            snippetEndLine: snippetInfo.endLine,
+            snippet: snippetInfo.snippet,
+          }
+        : {}),
     });
   }
   return results;
@@ -1505,7 +1609,7 @@ function okJson(data: unknown) {
     content: [
       {
         type: "text" as const,
-        text: JSON.stringify(data, null, 2),
+        text: JSON.stringify(data),
       },
     ],
   };

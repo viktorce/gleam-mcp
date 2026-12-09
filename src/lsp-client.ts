@@ -18,6 +18,7 @@ import type {
 } from "./types.js";
 import {
   canonicalizePath,
+  canonicalPathToUri,
   listProjectGleamFiles,
   pathToUri,
   uriToPath,
@@ -53,11 +54,51 @@ export interface DocumentSnapshot {
   workspaceRevision: number;
 }
 
+interface FileStatStamp {
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  size: bigint;
+  ino: bigint;
+}
+
 interface OpenDocumentState {
   uri: string;
   path: string;
   version: number;
   content: string;
+  stat: FileStatStamp | undefined;
+}
+
+// Files modified within this window are always re-read so coarse-mtime filesystems
+// or rapid back-to-back writes never slip past the stat cache (Git's racily-clean rule).
+const STAT_RACE_WINDOW_NS = 2_000_000_000n;
+
+function readFileStatStamp(filePath: string): FileStatStamp | undefined {
+  try {
+    const st = fs.statSync(filePath, { bigint: true });
+    return {
+      mtimeNs: st.mtimeNs,
+      ctimeNs: st.ctimeNs,
+      size: st.size,
+      ino: st.ino,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function isStatCacheClean(prev: FileStatStamp | undefined, curr: FileStatStamp | undefined): boolean {
+  if (!prev || !curr) return false;
+  if (
+    prev.mtimeNs !== curr.mtimeNs ||
+    prev.ctimeNs !== curr.ctimeNs ||
+    prev.size !== curr.size ||
+    prev.ino !== curr.ino
+  ) {
+    return false;
+  }
+  const nowNs = BigInt(Date.now()) * 1_000_000n;
+  return nowNs - curr.mtimeNs > STAT_RACE_WINDOW_NS;
 }
 
 interface PublishedDiagnosticsState {
@@ -174,6 +215,7 @@ export class GleamLspClient {
   private stderrLines: string[] = [];
   private revision = 0;
   private configFingerprint: string | undefined;
+  private configFileStamps = new Map<string, { stamp: FileStatStamp | undefined; content: string }>();
   private lockTail: Promise<void> = Promise.resolve();
 
   constructor(options: GleamLspClientOptions) {
@@ -225,8 +267,10 @@ export class GleamLspClient {
     }
   }
 
-  getDocumentSnapshot(absolutePath: string): DocumentSnapshot | undefined {
-    const uri = pathToUri(absolutePath);
+  getDocumentSnapshot(absolutePath: string, options?: { alreadyCanonical?: boolean }): DocumentSnapshot | undefined {
+    const uri = options?.alreadyCanonical
+      ? canonicalPathToUri(absolutePath)
+      : pathToUri(absolutePath);
     const state = this.openDocs.get(uri);
     if (!state) return undefined;
     return {
@@ -236,6 +280,10 @@ export class GleamLspClient {
       content: state.content,
       workspaceRevision: this.revision,
     };
+  }
+
+  getOpenDocumentContent(canonPath: string): string | undefined {
+    return this.openDocs.get(canonicalPathToUri(canonPath))?.content;
   }
 
   getAllDocumentSnapshots(): Map<string, DocumentSnapshot> {
@@ -285,9 +333,23 @@ export class GleamLspClient {
     const parts: string[] = [];
     for (const name of ["gleam.toml", "manifest.toml"]) {
       const p = path.join(this.root, name);
+      const stamp = readFileStatStamp(p);
+      const cached = this.configFileStamps.get(name);
+      if (stamp && cached && isStatCacheClean(cached.stamp, stamp)) {
+        parts.push(`${name}:${cached.content}`);
+        continue;
+      }
+      if (!stamp) {
+        this.configFileStamps.set(name, { stamp: undefined, content: "<missing>" });
+        parts.push(`${name}:<missing>`);
+        continue;
+      }
       try {
-        parts.push(`${name}:${fs.readFileSync(p, "utf8")}`);
+        const content = fs.readFileSync(p, "utf8");
+        this.configFileStamps.set(name, { stamp, content });
+        parts.push(`${name}:${content}`);
       } catch {
+        this.configFileStamps.set(name, { stamp: undefined, content: "<missing>" });
         parts.push(`${name}:<missing>`);
       }
     }
@@ -300,7 +362,10 @@ export class GleamLspClient {
     this.initialized = false;
     this.parser = new LspFrameParser();
     this.openDocs.clear();
-    this.knownWorkspaceUris = new Set(listProjectGleamFiles(this.root).map((f) => pathToUri(f)));
+    this.configFileStamps.clear();
+    this.knownWorkspaceUris = new Set(
+      listProjectGleamFiles(this.root).map((f) => canonicalPathToUri(f)),
+    );
     this.publishedDiagnostics.clear();
     this.serverCapabilities = {};
     this.warmedUp = false;
@@ -670,12 +735,31 @@ export class GleamLspClient {
    * Synchronize a single .gleam file from disk into gleam lsp's in-memory buffer.
    * Opening at least one file also triggers gleam lsp's lazy initial compilation.
    */
-  async syncFile(absolutePath: string): Promise<DocumentSnapshot> {
+  async syncFile(
+    absolutePath: string,
+    options?: { alreadyCanonical?: boolean },
+  ): Promise<DocumentSnapshot> {
     await this.ensureStarted();
-    const canonPath = canonicalizePath(absolutePath);
-    const uri = pathToUri(canonPath);
-    const diskContent = fs.readFileSync(canonPath, "utf8");
+    const canonPath = options?.alreadyCanonical ? absolutePath : canonicalizePath(absolutePath);
+    return this.syncFileInternal(canonPath);
+  }
+
+  private syncFileInternal(canonPath: string): DocumentSnapshot {
+    const uri = canonicalPathToUri(canonPath);
     const existing = this.openDocs.get(uri);
+    const currentStamp = readFileStatStamp(canonPath);
+
+    if (existing && isStatCacheClean(existing.stat, currentStamp)) {
+      return {
+        uri: existing.uri,
+        path: existing.path,
+        version: existing.version,
+        content: existing.content,
+        workspaceRevision: this.revision,
+      };
+    }
+
+    const diskContent = fs.readFileSync(canonPath, "utf8");
 
     if (!existing) {
       const state: OpenDocumentState = {
@@ -683,6 +767,7 @@ export class GleamLspClient {
         path: canonPath,
         version: 1,
         content: diskContent,
+        stat: currentStamp,
       };
       this.openDocs.set(uri, state);
       this.revision += 1;
@@ -704,6 +789,7 @@ export class GleamLspClient {
       };
     }
 
+    existing.stat = currentStamp;
     if (existing.content !== diskContent) {
       existing.version += 1;
       existing.content = diskContent;
@@ -737,7 +823,7 @@ export class GleamLspClient {
   async syncWorkspace(): Promise<string[]> {
     await this.ensureStarted();
     const files = listProjectGleamFiles(this.root);
-    const activeUris = new Set(files.map((f) => pathToUri(f)));
+    const activeUris = new Set(files.map((f) => canonicalPathToUri(f)));
 
     let needsRestart = false;
     for (const uri of this.knownWorkspaceUris) {
@@ -759,8 +845,8 @@ export class GleamLspClient {
     // Refresh files list after potential coalesced restart and record all known workspace URIs.
     const latestFiles = needsRestart ? listProjectGleamFiles(this.root) : files;
     for (const file of latestFiles) {
-      this.knownWorkspaceUris.add(pathToUri(file));
-      await this.syncFile(file);
+      this.knownWorkspaceUris.add(canonicalPathToUri(file));
+      this.syncFileInternal(file);
     }
 
     return latestFiles;
@@ -786,28 +872,30 @@ export class GleamLspClient {
 
   async ensureWarmedUp(preferredFile?: string): Promise<void> {
     await this.ensureStarted();
-    if (this.warmedUp) {
+    if (this.closing || !this.isReady() || this.warmedUp) {
       return;
     }
     if (preferredFile && fs.existsSync(preferredFile)) {
-      await this.syncFile(preferredFile);
+      this.syncFileInternal(canonicalizePath(preferredFile));
       return;
     }
     const files = listProjectGleamFiles(this.root);
     const first = files[0];
     if (first) {
-      await this.syncFile(first);
+      this.syncFileInternal(first);
     }
   }
 
   async documentSymbols(
     absolutePath: string,
-    options?: { skipWorkspaceSync?: boolean },
+    options?: { skipWorkspaceSync?: boolean; alreadyCanonical?: boolean },
   ): Promise<{ snapshot: DocumentSnapshot; symbols: LspDocumentSymbol[] }> {
     if (!options?.skipWorkspaceSync) {
       await this.syncWorkspace();
     }
-    const snapshot = await this.syncFile(absolutePath);
+    const snapshot = await this.syncFile(absolutePath, {
+      alreadyCanonical: options?.alreadyCanonical ?? false,
+    });
     const res = await this.sendRequest("textDocument/documentSymbol", {
       textDocument: { uri: snapshot.uri },
     });
@@ -829,13 +917,14 @@ export class GleamLspClient {
   async definition(
     absolutePath: string,
     position: LspPosition,
-    options?: { skipSync?: boolean },
+    options?: { skipSync?: boolean; alreadyCanonical?: boolean },
   ): Promise<Array<LspLocation | LspLocationLink>> {
     if (!options?.skipSync) {
       await this.syncWorkspace();
     }
+    const uri = options?.alreadyCanonical ? canonicalPathToUri(absolutePath) : pathToUri(absolutePath);
     const res = await this.sendRequest("textDocument/definition", {
-      textDocument: { uri: pathToUri(absolutePath) },
+      textDocument: { uri },
       position,
     });
     return normalizeLocationResponse(res);
@@ -844,7 +933,7 @@ export class GleamLspClient {
   async typeDefinition(
     absolutePath: string,
     position: LspPosition,
-    options?: { skipSync?: boolean },
+    options?: { skipSync?: boolean; alreadyCanonical?: boolean },
   ): Promise<Array<LspLocation | LspLocationLink> | null> {
     if (!options?.skipSync) {
       await this.syncWorkspace();
@@ -852,8 +941,9 @@ export class GleamLspClient {
     if (!this.hasCapability("typeDefinitionProvider")) {
       return null;
     }
+    const uri = options?.alreadyCanonical ? canonicalPathToUri(absolutePath) : pathToUri(absolutePath);
     const res = await this.sendRequest("textDocument/typeDefinition", {
-      textDocument: { uri: pathToUri(absolutePath) },
+      textDocument: { uri },
       position,
     });
     return normalizeLocationResponse(res);
@@ -862,13 +952,14 @@ export class GleamLspClient {
   async hover(
     absolutePath: string,
     position: LspPosition,
-    options?: { skipSync?: boolean },
+    options?: { skipSync?: boolean; alreadyCanonical?: boolean },
   ): Promise<LspHover | null> {
     if (!options?.skipSync) {
       await this.syncWorkspace();
     }
+    const uri = options?.alreadyCanonical ? canonicalPathToUri(absolutePath) : pathToUri(absolutePath);
     const res = await this.sendRequest("textDocument/hover", {
-      textDocument: { uri: pathToUri(absolutePath) },
+      textDocument: { uri },
       position,
     });
     if (!res || typeof res !== "object") {
@@ -881,13 +972,14 @@ export class GleamLspClient {
     absolutePath: string,
     position: LspPosition,
     includeDeclaration = true,
-    options?: { skipSync?: boolean },
+    options?: { skipSync?: boolean; alreadyCanonical?: boolean },
   ): Promise<LspLocation[]> {
     if (!options?.skipSync) {
       await this.syncWorkspace();
     }
+    const uri = options?.alreadyCanonical ? canonicalPathToUri(absolutePath) : pathToUri(absolutePath);
     const res = await this.sendRequest("textDocument/references", {
-      textDocument: { uri: pathToUri(absolutePath) },
+      textDocument: { uri },
       position,
       context: { includeDeclaration },
     });
@@ -897,7 +989,7 @@ export class GleamLspClient {
   async prepareRename(
     absolutePath: string,
     position: LspPosition,
-    options?: { skipSync?: boolean },
+    options?: { skipSync?: boolean; alreadyCanonical?: boolean },
   ): Promise<LspPrepareRenameResult | null> {
     if (!options?.skipSync) {
       await this.syncWorkspace();
@@ -908,8 +1000,9 @@ export class GleamLspClient {
     if (!supportsPrepare) {
       return null;
     }
+    const uri = options?.alreadyCanonical ? canonicalPathToUri(absolutePath) : pathToUri(absolutePath);
     const res = await this.sendRequest("textDocument/prepareRename", {
-      textDocument: { uri: pathToUri(absolutePath) },
+      textDocument: { uri },
       position,
     });
     if (!res || typeof res !== "object") {
@@ -922,13 +1015,14 @@ export class GleamLspClient {
     absolutePath: string,
     position: LspPosition,
     newName: string,
-    options?: { skipSync?: boolean },
+    options?: { skipSync?: boolean; alreadyCanonical?: boolean },
   ): Promise<LspWorkspaceEdit | null> {
     if (!options?.skipSync) {
       await this.syncWorkspace();
     }
+    const uri = options?.alreadyCanonical ? canonicalPathToUri(absolutePath) : pathToUri(absolutePath);
     const res = await this.sendRequest("textDocument/rename", {
-      textDocument: { uri: pathToUri(absolutePath) },
+      textDocument: { uri },
       position,
       newName,
     });
@@ -942,7 +1036,7 @@ export class GleamLspClient {
     absolutePath: string,
     range: LspRange,
     diagnostics: LspDiagnostic[] = [],
-    options?: { skipSync?: boolean },
+    options?: { skipSync?: boolean; alreadyCanonical?: boolean },
   ): Promise<LspCodeAction[]> {
     if (!options?.skipSync) {
       await this.syncWorkspace();
@@ -950,8 +1044,9 @@ export class GleamLspClient {
     if (!this.hasCapability("codeActionProvider")) {
       return [];
     }
+    const uri = options?.alreadyCanonical ? canonicalPathToUri(absolutePath) : pathToUri(absolutePath);
     const res = await this.sendRequest("textDocument/codeAction", {
-      textDocument: { uri: pathToUri(absolutePath) },
+      textDocument: { uri },
       range,
       context: { diagnostics },
     });
@@ -1009,10 +1104,12 @@ export class GleamLspClient {
       return;
     }
 
+    let sentExit = false;
     try {
       if (this.initialized && child.exitCode === null && !child.killed) {
         await this.sendRequestInternal("shutdown", null, 1500, activeGen).catch(() => undefined);
         this.sendNotification("exit", null);
+        sentExit = true;
       }
     } catch {
       // Fall through to graceful termination.
@@ -1045,8 +1142,7 @@ export class GleamLspClient {
 
       child.once("exit", done);
 
-      // Give the process 200ms to exit cleanly after `exit` notification before SIGTERM.
-      const graceTimer = setTimeout(() => {
+      const terminateNow = () => {
         if (child.exitCode === null) {
           try {
             child.kill("SIGTERM");
@@ -1054,7 +1150,10 @@ export class GleamLspClient {
             done();
           }
         }
-      }, 200);
+      };
+
+      // Give the process 200ms to exit cleanly after `exit` notification before SIGTERM.
+      const graceTimer = setTimeout(terminateNow, sentExit ? 200 : 0);
 
       const killTimer = setTimeout(() => {
         if (child.exitCode === null) {

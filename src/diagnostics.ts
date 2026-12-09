@@ -133,12 +133,14 @@ export interface DiagnosticsResult {
   durationMs: number;
 }
 
+export type DiagnosticsTarget = "erlang" | "javascript" | "all";
+
 export async function runDiagnostics(options: {
   client: GleamLspClient;
   gleamBin: string;
   projectRoot: string;
   filePath?: string | undefined;
-  target?: "erlang" | "javascript" | undefined;
+  target?: DiagnosticsTarget | undefined;
   allowNetwork?: boolean | undefined;
 }): Promise<DiagnosticsResult> {
   const t0 = performance.now();
@@ -177,28 +179,48 @@ export async function runDiagnostics(options: {
     }
   }
 
-  const args = ["check"];
-  if (target) {
-    args.push("--target", target);
+  const targetsToRun: Array<"erlang" | "javascript" | undefined> =
+    target === "all" ? ["erlang", "javascript"] : [target];
+
+  const allDiagnostics: DiagnosticEntry[] = [];
+  const seenKeys = new Set<string>();
+  let allTargetsClean = true;
+
+  for (const singleTarget of targetsToRun) {
+    const args = singleTarget ? ["check", "--target", singleTarget] : ["check"];
+    const { exitCode, combined } = await execGleamCheck(gleamBin, args, projectRoot);
+    const parsed = parseGleamCheckOutput(combined, projectRoot);
+
+    if (exitCode !== 0 && parsed.length === 0) {
+      const cleaned = stripAnsi(combined).trim();
+      parsed.push({
+        severity: "error",
+        title: `gleam check exited with code ${exitCode}`,
+        file: undefined,
+        line: undefined,
+        column: undefined,
+        message: cleaned || `gleam check failed with exit code ${exitCode}`,
+        source: "gleam-check",
+      });
+    }
+
+    if (exitCode !== 0 || parsed.some((d) => d.severity === "error")) {
+      allTargetsClean = false;
+    }
+
+    for (const d of parsed) {
+      const key = `${d.severity}\0${d.title}\0${d.file ?? ""}\0${d.line ?? ""}\0${d.column ?? ""}\0${d.message}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      if (target === "all" && singleTarget) {
+        allDiagnostics.push({ ...d, target: singleTarget });
+      } else {
+        allDiagnostics.push(d);
+      }
+    }
   }
 
-  const { exitCode, combined } = await execGleamCheck(gleamBin, args, projectRoot);
-  const allDiagnostics = parseGleamCheckOutput(combined, projectRoot);
-
-  if (exitCode !== 0 && allDiagnostics.length === 0) {
-    const cleaned = stripAnsi(combined).trim();
-    allDiagnostics.push({
-      severity: "error",
-      title: `gleam check exited with code ${exitCode}`,
-      file: undefined,
-      line: undefined,
-      column: undefined,
-      message: cleaned || `gleam check failed with exit code ${exitCode}`,
-      source: "gleam-check",
-    });
-  }
-
-  const projectOk = exitCode === 0 && allDiagnostics.every((d) => d.severity !== "error");
+  const projectOk = allTargetsClean && allDiagnostics.every((d) => d.severity !== "error");
 
   if (filePath) {
     const targetRel = relativeToRoot(projectRoot, canonicalizePath(filePath));

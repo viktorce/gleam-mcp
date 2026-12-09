@@ -142,20 +142,19 @@ export interface ReferenceEntry {
   file: string;
   line: number;
   column: number;
-  endLine: number;
-  endColumn: number;
-  enclosingSymbol: string | undefined;
-  isImport: boolean;
-  isDeclaration: boolean;
+  enclosingSymbol?: string | undefined;
+  isImport?: true | undefined;
+  isDeclaration?: true | undefined;
   lineText: string;
 }
 
 export interface DiagnosticEntry {
   severity: "error" | "warning" | "info" | "hint";
   title: string;
-  file: string | undefined;
-  line: number | undefined;
-  column: number | undefined;
+  file?: string | undefined;
+  line?: number | undefined;
+  column?: number | undefined;
+  target?: "erlang" | "javascript" | undefined;
   message: string;
   source: "gleam-lsp" | "gleam-check";
 }
