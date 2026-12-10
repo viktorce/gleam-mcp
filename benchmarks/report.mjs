@@ -166,6 +166,9 @@ svg .hit { fill: transparent; }
 svg .hit:hover + .bar, svg .hit:focus + .bar { opacity: 0.8; }
 svg .hit:focus { outline: none; }
 .table-card { margin-top: 12px; overflow-x: auto; }
+:root[data-view="summary"] .detail-only { display: none; }
+:root[data-view="summary"] body { padding: 24px 20px 28px; }
+:root[data-view="summary"] .section-title { margin-top: 22px; }
 table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
 th, td { text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--grid); white-space: nowrap; }
 th { color: var(--ink-2); font-weight: 500; }
@@ -182,8 +185,11 @@ a { color: var(--arm-baseline); }
 // "?theme=dark" in the address pins one, for screenshots. One tooltip serves
 // every mark, on hover and on keyboard focus.
 const SCRIPT = `
-const theme = new URLSearchParams(location.search).get("theme");
+const params = new URLSearchParams(location.search);
+const theme = params.get("theme");
 if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+const view = params.get("view");
+if (view === "summary") document.documentElement.dataset.view = view;
 const tip = document.getElementById("tip");
 function show(target, x, y) {
   tip.textContent = target.dataset.tip;
@@ -265,7 +271,7 @@ const AGENT_PANELS = [
     title: "Median cost",
     value: (group) => group.costUsd,
     label: (group) => FORMAT.cost(group.costUsd),
-    tick: (amount, end) => `$${amount.toFixed(end <= 0.1 ? 3 : 2)}`,
+    tick: (amount) => `$${amount.toFixed(2)}`,
   },
   {
     title: "Median time",
@@ -355,7 +361,7 @@ function endingsTable(summary, endings) {
       return `<tr><td><span class="key ${arm.id}"></span>${escapeHtml(arm.title)}</td>${cells}</tr>`;
     })
     .join("");
-  return `<div class="card table-card"><h2>Outcomes on shared tasks</h2><table><thead><tr><th>Arm</th>${head}</tr></thead><tbody>${rows}</tbody></table></div>`;
+  return `<div class="card table-card detail-only"><h2>Outcomes on shared tasks</h2><table><thead><tr><th>Arm</th>${head}</tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 function runsTable(summary) {
@@ -370,7 +376,7 @@ function runsTable(summary) {
       + `<td class="number">${run.lspCalls}</td><td class="number">${FORMAT.count(run.changedFiles)}</td>`
       + `<td>${references}</td></tr>`;
   }).join("");
-  return `<div class="card table-card"><h2>Every recorded call</h2><table><thead><tr><th>Task</th><th>Pair</th><th>Arm</th><th>Outcome</th>`
+  return `<div class="card table-card detail-only"><h2>Every recorded call</h2><table><thead><tr><th>Task</th><th>Pair</th><th>Arm</th><th>Outcome</th>`
     + `<th class="number">MCP setup</th><th class="number">Tool time</th><th class="number">Response</th><th class="number">Calls</th>`
     + `<th class="number">Files</th><th>Reference sites</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
@@ -399,23 +405,23 @@ function agentSection(agent) {
 <div class="tiles">${tiles}</div>
 ${taskChart(agent, { panels: AGENT_PANELS, caption: "Medians include sessions that did not solve the task. Costs are sensitive to prompt cache use.", label: "Agent tasks solved, median cost and median time by workload and arm." })}
 ${endingsTable(agent, AGENT_ENDINGS)}
-<div class="card table-card"><h2>Every agent session</h2><table><thead><tr><th>Task</th><th>Pair</th><th>Arm</th><th>Outcome</th><th class="number">Time</th><th class="number">Cost</th><th class="number">Turns</th><th class="number">Tool calls</th><th class="number">MCP calls</th><th class="number">Files</th><th class="number">API retries</th></tr></thead><tbody>${rows}</tbody></table></div>
-<p class="note">A session solves its task when its final edits match the expected changes and Lustre compiles for both Erlang and JavaScript. Verification time is outside the timed session. <a href="agent-results.json">Agent measurements</a></p>
+<div class="card table-card detail-only"><h2>Every agent session</h2><table><thead><tr><th>Task</th><th>Pair</th><th>Arm</th><th>Outcome</th><th class="number">Time</th><th class="number">Cost</th><th class="number">Turns</th><th class="number">Tool calls</th><th class="number">MCP calls</th><th class="number">Files</th><th class="number">API retries</th></tr></thead><tbody>${rows}</tbody></table></div>
+<p class="note detail-only">A session solves its task when its final edits match the expected changes and Lustre compiles for both Erlang and JavaScript. Verification time is outside the timed session.</p>
 `;
 }
 
 export function renderReport(summary) {
-  const { arms, overall, refactors, setup, capabilities, modules, lines, repeat, gleam, revision } = summary;
+  const { arms, overall, setup, capabilities, modules, lines, repeat, gleam, revision } = summary;
   const serverLabel = (id) => `${ARMS[id]} ${capabilities[id]?.version ?? "unknown"}`;
   const tiles = [
     tile("Shared tasks solved", arms, overall, FORMAT.solved),
-    tile("Refactorings solved", arms, refactors, FORMAT.solved),
-    tile("Median cold outline call", arms, setup, (group) => FORMAT.time(group.wallMs)),
-    tile("Median MCP setup", arms, setup, (group) => FORMAT.time(group.setupMs)),
+    tile("Median tool time", arms, overall, (group) => FORMAT.time(group.wallMs)),
+    tile("Median cold outline", arms, setup, (group) => FORMAT.time(group.wallMs)),
+    tile("Median response size", arms, overall, (group) => FORMAT.bytes(group.payloadBytes)),
   ].join("");
 
   return `<!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -435,9 +441,9 @@ ${summary.agent ? agentSection(summary.agent) : ""}
 ${taskChart(summary, { caption: "Paired calls on the same Lustre revision. Medians include any completed or timed-out call. Response size is the serialized MCP result in KiB.", label: "Tasks solved, median tool time and median response size per workload and arm." })}
 ${endingsTable(summary, DIRECT_ENDINGS)}
 ${runsTable(summary)}
-<p class="note">Each arm starts from the same pinned checkout and a copy of the same warm compiler cache, with network access disabled. MCP setup is launch, initialization and tool listing. The first outline call includes any lazy language-server startup. Later probes use the same session. Each rename starts a fresh session. Tool time ends when the MCP response arrives. Rename verification runs afterward and requires an exact diff plus successful Erlang and JavaScript checks. Extras and missing reference sites both count against correctness. Serena runs directly with its Gleam adapter and with editing enabled. Shared totals count operations that both arms offer. The package lookup exercises Gleam MCP's dedicated installed API search.</p>
-${(summary.scoringNotes ?? []).map((note) => `<p class="note">${escapeHtml(note)}</p>`).join("")}
-<p class="note">The Elm benchmark report generator supplies the paired bars, summary cards, outcome tables and light/dark styles. <a href="summary.json">Summary JSON</a> · <a href="results.json">Raw measurements</a></p>
+<p class="note detail-only">Each arm starts from the same pinned checkout and a copy of the same warm compiler cache, with network access disabled. MCP setup is launch, initialization and tool listing. The first outline call includes any lazy language-server startup. Later probes use the same session. Each rename starts a fresh session. Tool time ends when the MCP response arrives. Rename verification runs afterward and requires an exact diff plus successful Erlang and JavaScript checks. Extras and missing reference sites both count against correctness. Serena runs directly with its Gleam adapter and with editing enabled. Shared totals count operations that both arms offer. The package lookup exercises Gleam MCP's dedicated installed API search.</p>
+${(summary.scoringNotes ?? []).map((note) => `<p class="note detail-only">${escapeHtml(note)}</p>`).join("")}
+<p class="note detail-only">The Elm benchmark report generator supplies the paired bars, summary cards, outcome tables and light/dark styles. <a href="summary.json">Summary JSON</a></p>
 </main>
 <div id="tip" role="tooltip"></div>
 <script>${SCRIPT}</script>

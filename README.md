@@ -11,6 +11,16 @@ Capability-aware MCP server for Gleam projects. It wraps `gleam lsp`, `gleam che
 - **Clean references and symbols.** Preserves single-line and multi-line `import` references, enforces `include_declaration: false` even though `gleam lsp` ignores it, sorts document symbols by source line, and tags `pub` versus private visibility.
 - **Offline Hex package docs.** Reads `gleam.toml`, `manifest.toml`, local path dependencies, and `build/packages/*/src/**/*.gleam` directly so agents can inspect installed dependency signatures and docs without guessing.
 
+## Benchmark: Serena vs Gleam MCP on Lustre
+
+Paired benchmark on [Lustre v5.8.0](https://github.com/lustre-labs/lustre/tree/43d50c6b75a71b04622b3e944a33d720e55b472e), 41 modules and 19,531 lines, comparing Serena 2.1.0 and Gleam MCP 0.1.0 using Gleam 1.19.2. Both arms ran offline against identical fresh checkouts and warm compiler caches.
+
+![Serena vs Gleam MCP benchmark on Lustre v5.8.0. Agent refactorings: 9 of 9 solved for both, median cost $0.07 vs $0.03, median time 22.50 s vs 14.20 s, median tool calls 6 vs 2. Direct MCP calls: 40 of 40 shared tasks solved for both, median tool time 6.17 s vs 47.9 ms, median cold outline 10.18 s vs 85.5 ms, median response size 0.47 KiB vs 0.41 KiB.](benchmarks/results/report-dark.png)
+
+- **Agent refactorings, Claude Code `claude-opus-5-5`, 3 pairs per task:** 9 of 9 solved for both arms, median session time 14.20 s vs 22.50 s, median estimated API cost $0.03 vs $0.07, median turns 3 vs 7, median tool calls 2 vs 6.
+- **Direct MCP calls, 5 pairs per task:** 40 of 40 shared tasks solved for both arms, median tool latency 47.9 ms vs 6.17 s, median cold outline 85.5 ms vs 10.18 s, median response size 0.41 KiB vs 0.47 KiB. All 14 Gleam MCP tool schemas total 12,384 B, smaller than Serena's 7-tool benchmark subset at 12,449 B.
+- **Full interactive report and data:** [benchmarks/results/report.html](benchmarks/results/report.html) · [benchmarks/results/summary.json](benchmarks/results/summary.json) · [Reproduction instructions](benchmarks/README.md)
+
 ## Build and test
 
 ```bash
