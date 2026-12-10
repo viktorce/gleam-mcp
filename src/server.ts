@@ -99,10 +99,16 @@ export function createGleamMcpServer(options: GleamMcpServerOptions): GleamMcpIn
   const storedActions = new Map<string, StoredCodeAction>();
   let cachedVersion: string | undefined;
 
-  const server = new McpServer({
-    name: "gleam-mcp",
-    version: PACKAGE_VERSION,
-  });
+  const server = new McpServer(
+    {
+      name: "gleam-mcp",
+      version: PACKAGE_VERSION,
+    },
+    {
+      instructions:
+        "Gleam LSP tools. Paths are relative to the project root; lines and columns are 1-based. For renames, call gleam_rename directly with file_path, symbol (function, type, variant, constant, or field name / Type/field), and new_name; pass check: true to verify compilation without an extra tool call.",
+    },
+  );
 
   function storeAction(action: StoredCodeAction): void {
     storedActions.set(action.id, action);

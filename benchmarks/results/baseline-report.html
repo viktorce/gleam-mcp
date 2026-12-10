@@ -1,0 +1,1298 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gleam-mcp Baseline vs LSP on Lustre</title>
+<style>
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #0d1117;
+    color: #e6edf3;
+    font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+    padding: 34px 38px 28px;
+    width: 1280px;
+  }
+  .header {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin-bottom: 24px;
+  }
+  .title {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 28px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: #f0f6fc;
+  }
+  .title .accent { color: #58a6ff; }
+  .meta {
+    font-size: 14px;
+    color: #8b949e;
+  }
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 14px;
+    margin-bottom: 22px;
+  }
+  .kpi {
+    background: #161b22;
+    border: 1px solid #30363d;
+    border-radius: 12px;
+    padding: 18px 20px;
+  }
+  .kpi-label {
+    font-size: 12px;
+    color: #8b949e;
+    letter-spacing: 0.04em;
+    margin-bottom: 8px;
+  }
+  .kpi-val {
+    font-size: 32px;
+    font-weight: 700;
+    color: #3fb950;
+    line-height: 1.1;
+    margin-bottom: 10px;
+  }
+  .kpi-val.neutral { color: #58a6ff; }
+  .kpi-val.warn { color: #f85149; }
+  .kpi-sub {
+    font-size: 13px;
+    color: #c9d1d9;
+    margin-bottom: 3px;
+  }
+  .kpi-ci {
+    font-size: 12px;
+    color: #8b949e;
+  }
+  .charts {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 18px;
+    margin-bottom: 20px;
+  }
+  .panel {
+    background: #161b22;
+    border: 1px solid #30363d;
+    border-radius: 12px;
+    padding: 20px 22px;
+  }
+  .panel-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 18px;
+  }
+  .panel-title {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 15px;
+    font-weight: 600;
+    color: #f0f6fc;
+  }
+  .legend {
+    display: flex;
+    gap: 14px;
+    font-size: 12px;
+    color: #8b949e;
+  }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+  .dot.base { background: #6e7681; }
+  .dot.cost { background: #3fb950; }
+  .dot.time { background: #58a6ff; }
+  .row {
+    display: grid;
+    grid-template-columns: 152px 1fr 134px;
+    align-items: center;
+    gap: 14px;
+    margin-bottom: 15px;
+  }
+  .row:last-child { margin-bottom: 2px; }
+  .lbl {
+    font-size: 13px;
+    color: #c9d1d9;
+    white-space: nowrap;
+  }
+  .bars {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .track {
+    height: 11px;
+    background: #21262d;
+    border-radius: 5px;
+    overflow: hidden;
+  }
+  .fill {
+    height: 100%;
+    border-radius: 5px;
+  }
+  .fill.base { background: #6e7681; }
+  .fill.cost { background: #3fb950; }
+  .fill.time { background: #58a6ff; }
+  .stat {
+    text-align: right;
+    line-height: 1.25;
+  }
+  .stat .pair {
+    font-size: 12.5px;
+    color: #8b949e;
+    white-space: nowrap;
+  }
+  .stat .delta {
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .stat .delta.good { color: #3fb950; }
+  .stat .delta.bad { color: #f85149; }
+  .footer {
+    display: flex;
+    justify-content: space-between;
+    font-size: 13px;
+    color: #8b949e;
+    padding: 0 2px;
+  }
+
+body { width: auto; max-width: 1280px; margin: 0 auto; padding: 34px 24px 48px; }
+.section { margin-top: 22px; background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 20px 22px; overflow-x: auto; }
+.section h2 { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 16px; color: #f0f6fc; margin-bottom: 12px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { padding: 7px 10px; border-bottom: 1px solid #21262d; text-align: left; white-space: nowrap; }
+th { color: #8b949e; font-weight: 500; }
+td.num, th.num { text-align: right; }
+tr:last-child td { border-bottom: 0; }
+.note { margin-top: 18px; color: #8b949e; font-size: 12.5px; line-height: 1.5; }
+a { color: #58a6ff; }
+</style>
+</head>
+<body>
+
+  <div class="header">
+    <div class="title">gleam-mcp <span class="accent">Baseline vs LSP</span></div>
+    <div class="meta">claude-haiku-5-5 &middot; 12 tasks x 3 repeats (36 sessions/arm) &middot; Lustre 5.8.0</div>
+  </div>
+  <div class="kpis">
+    <div class="kpi">
+      <div class="kpi-label">SOLVED RATE</div>
+      <div class="kpi-val">100.0%</div>
+      <div class="kpi-sub">31/36 -&gt; 36/36</div>
+      <div class="kpi-ci">-100.0% failures</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">TOTAL COST</div>
+      <div class="kpi-val ">-31.0%</div>
+      <div class="kpi-sub">$0.226 -&gt; $0.156</div>
+      <div class="kpi-ci">95% CI [-41.3%, -19.1%]</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">AGENT TIME (DUR)</div>
+      <div class="kpi-val ">-29.3%</div>
+      <div class="kpi-sub">1,112s -&gt; 786s</div>
+      <div class="kpi-ci">95% CI [-37.9%, -18.8%]</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">INPUT TOKENS</div>
+      <div class="kpi-val ">-5.2%</div>
+      <div class="kpi-sub">4.2M -&gt; 4.0M</div>
+      <div class="kpi-ci">95% CI [-22.3%, 14.9%]</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">MANUAL EDITS</div>
+      <div class="kpi-val ">-93%</div>
+      <div class="kpi-sub">101 -&gt; 7 Edits</div>
+      <div class="kpi-ci">426 -&gt; 284 turns (-33%)</div>
+    </div>
+  </div>
+  <div class="charts">
+    <div class="panel">
+      <div class="panel-head">
+        <div class="panel-title">Total Cost by Refactoring Type (USD)</div>
+        <div class="legend">
+          <span><i class="dot base"></i>Baseline</span>
+          <span><i class="dot cost"></i>Gleam MCP</span>
+        </div>
+      </div>
+      <div class="row">
+        <div class="lbl">rename-function</div>
+        <div class="bars">
+          <div class="track"><div class="fill base" style="width:51.9%"></div></div>
+          <div class="track"><div class="fill cost" style="width:37.8%"></div></div>
+        </div>
+        <div class="stat">
+          <div class="pair">$0.029 -&gt; $0.021</div>
+          <div class="delta good">-27%</div>
+        </div>
+      </div><div class="row">
+        <div class="lbl">rename-shared-fn</div>
+        <div class="bars">
+          <div class="track"><div class="fill base" style="width:64.8%"></div></div>
+          <div class="track"><div class="fill cost" style="width:38.3%"></div></div>
+        </div>
+        <div class="stat">
+          <div class="pair">$0.036 -&gt; $0.021</div>
+          <div class="delta good">-41%</div>
+        </div>
+      </div><div class="row">
+        <div class="lbl">rename-type</div>
+        <div class="bars">
+          <div class="track"><div class="fill base" style="width:62.5%"></div></div>
+          <div class="track"><div class="fill cost" style="width:49.5%"></div></div>
+        </div>
+        <div class="stat">
+          <div class="pair">$0.035 -&gt; $0.027</div>
+          <div class="delta good">-21%</div>
+        </div>
+      </div><div class="row">
+        <div class="lbl">rename-variant</div>
+        <div class="bars">
+          <div class="track"><div class="fill base" style="width:100.0%"></div></div>
+          <div class="track"><div class="fill cost" style="width:58.4%"></div></div>
+        </div>
+        <div class="stat">
+          <div class="pair">$0.055 -&gt; $0.032</div>
+          <div class="delta good">-42%</div>
+        </div>
+      </div><div class="row">
+        <div class="lbl">rename-field</div>
+        <div class="bars">
+          <div class="track"><div class="fill base" style="width:82.2%"></div></div>
+          <div class="track"><div class="fill cost" style="width:66.2%"></div></div>
+        </div>
+        <div class="stat">
+          <div class="pair">$0.045 -&gt; $0.037</div>
+          <div class="delta good">-19%</div>
+        </div>
+      </div><div class="row">
+        <div class="lbl">rename-const</div>
+        <div class="bars">
+          <div class="track"><div class="fill base" style="width:46.5%"></div></div>
+          <div class="track"><div class="fill cost" style="width:31.3%"></div></div>
+        </div>
+        <div class="stat">
+          <div class="pair">$0.026 -&gt; $0.017</div>
+          <div class="delta good">-33%</div>
+        </div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head">
+        <div class="panel-title">Agent Time by Refactoring Type (duration_ms)</div>
+        <div class="legend">
+          <span><i class="dot base"></i>Baseline</span>
+          <span><i class="dot time"></i>Gleam MCP</span>
+        </div>
+      </div>
+      <div class="row">
+        <div class="lbl">rename-function</div>
+        <div class="bars">
+          <div class="track"><div class="fill base" style="width:84.4%"></div></div>
+          <div class="track"><div class="fill time" style="width:52.4%"></div></div>
+        </div>
+        <div class="stat">
+          <div class="pair">179s -&gt; 111s</div>
+          <div class="delta good">-38%</div>
+        </div>
+      </div><div class="row">
+        <div class="lbl">rename-shared-fn</div>
+        <div class="bars">
+          <div class="track"><div class="fill base" style="width:80.0%"></div></div>
+          <div class="track"><div class="fill time" style="width:52.1%"></div></div>
+        </div>
+        <div class="stat">
+          <div class="pair">170s -&gt; 110s</div>
+          <div class="delta good">-35%</div>
+        </div>
+      </div><div class="row">
+        <div class="lbl">rename-type</div>
+        <div class="bars">
+          <div class="track"><div class="fill base" style="width:94.6%"></div></div>
+          <div class="track"><div class="fill time" style="width:70.1%"></div></div>
+        </div>
+        <div class="stat">
+          <div class="pair">200s -&gt; 149s</div>
+          <div class="delta good">-26%</div>
+        </div>
+      </div><div class="row">
+        <div class="lbl">rename-variant</div>
+        <div class="bars">
+          <div class="track"><div class="fill base" style="width:100.0%"></div></div>
+          <div class="track"><div class="fill time" style="width:60.6%"></div></div>
+        </div>
+        <div class="stat">
+          <div class="pair">212s -&gt; 128s</div>
+          <div class="delta good">-39%</div>
+        </div>
+      </div><div class="row">
+        <div class="lbl">rename-field</div>
+        <div class="bars">
+          <div class="track"><div class="fill base" style="width:90.1%"></div></div>
+          <div class="track"><div class="fill time" style="width:82.8%"></div></div>
+        </div>
+        <div class="stat">
+          <div class="pair">191s -&gt; 175s</div>
+          <div class="delta good">-8%</div>
+        </div>
+      </div><div class="row">
+        <div class="lbl">rename-const</div>
+        <div class="bars">
+          <div class="track"><div class="fill base" style="width:75.8%"></div></div>
+          <div class="track"><div class="fill time" style="width:53.0%"></div></div>
+        </div>
+        <div class="stat">
+          <div class="pair">161s -&gt; 112s</div>
+          <div class="delta good">-30%</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="footer">
+    <div>Upfront MCP context: 14 tools &middot; 12,384 B (~3,096 tok)</div>
+    <div>API time: 869s -&gt; 542s (-37.6%) &middot; Median session: 30.0s -&gt; 20.9s</div>
+  </div>
+
+<div class="section">
+  <h2>By refactoring type</h2>
+  <table>
+    <thead><tr><th>Type</th><th class="num">Baseline solved</th><th class="num">LSP solved</th><th class="num">Total cost</th><th class="num">Cost delta</th><th class="num">Total time</th><th class="num">Time delta</th><th class="num">Manual edits</th></tr></thead>
+    <tbody><tr>
+        <td>rename-function</td>
+        <td class="num">6/6</td>
+        <td class="num">6/6</td>
+        <td class="num">$0.029 -&gt; $0.021</td>
+        <td class="num">-27.3%</td>
+        <td class="num">179s -&gt; 111s</td>
+        <td class="num">-38.0%</td>
+        <td class="num">18 -&gt; 0</td>
+      </tr><tr>
+        <td>rename-shared-fn</td>
+        <td class="num">4/6</td>
+        <td class="num">6/6</td>
+        <td class="num">$0.036 -&gt; $0.021</td>
+        <td class="num">-40.9%</td>
+        <td class="num">170s -&gt; 110s</td>
+        <td class="num">-34.9%</td>
+        <td class="num">22 -&gt; 0</td>
+      </tr><tr>
+        <td>rename-type</td>
+        <td class="num">3/6</td>
+        <td class="num">6/6</td>
+        <td class="num">$0.035 -&gt; $0.027</td>
+        <td class="num">-20.8%</td>
+        <td class="num">200s -&gt; 149s</td>
+        <td class="num">-25.8%</td>
+        <td class="num">1 -&gt; 0</td>
+      </tr><tr>
+        <td>rename-variant</td>
+        <td class="num">6/6</td>
+        <td class="num">6/6</td>
+        <td class="num">$0.055 -&gt; $0.032</td>
+        <td class="num">-41.6%</td>
+        <td class="num">212s -&gt; 128s</td>
+        <td class="num">-39.4%</td>
+        <td class="num">23 -&gt; 0</td>
+      </tr><tr>
+        <td>rename-field</td>
+        <td class="num">6/6</td>
+        <td class="num">6/6</td>
+        <td class="num">$0.045 -&gt; $0.037</td>
+        <td class="num">-19.4%</td>
+        <td class="num">191s -&gt; 175s</td>
+        <td class="num">-8.1%</td>
+        <td class="num">31 -&gt; 7</td>
+      </tr><tr>
+        <td>rename-const</td>
+        <td class="num">6/6</td>
+        <td class="num">6/6</td>
+        <td class="num">$0.026 -&gt; $0.017</td>
+        <td class="num">-32.7%</td>
+        <td class="num">161s -&gt; 112s</td>
+        <td class="num">-30.1%</td>
+        <td class="num">6 -&gt; 0</td>
+      </tr></tbody>
+  </table>
+</div>
+<div class="section">
+  <h2>Session outcomes</h2>
+  <table>
+    <thead><tr><th>Arm</th><th class="num">Solved</th><th class="num">Wrong result</th><th class="num">Does not compile</th><th class="num">Out of time</th><th class="num">Out of budget</th><th class="num">Session error</th><th class="num">Server did not start</th></tr></thead>
+    <tbody><tr><td><i class="dot base"></i> Without language server</td><td class="num">31</td><td class="num">5</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td></tr><tr><td><i class="dot cost"></i> With Gleam MCP</td><td class="num">36</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td></tr></tbody>
+  </table>
+</div>
+<div class="section">
+  <h2>Every recorded session (72)</h2>
+  <table>
+    <thead><tr><th>Task</th><th class="num">Rep</th><th>Arm</th><th>Outcome</th><th class="num">Time</th><th class="num">Cost</th><th class="num">Turns</th><th class="num">Tools</th><th class="num">Edits</th><th class="num">MCP</th><th class="num">Input tok</th></tr></thead>
+    <tbody><tr>
+        <td>fn-path-subtree</td>
+        <td class="num">1</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">17.4s</td>
+        <td class="num">$0.00</td>
+        <td class="num">6</td>
+        <td class="num">5</td>
+        <td class="num">0</td>
+        <td class="num">4</td>
+        <td class="num">77k</td>
+      </tr><tr>
+        <td>fn-path-add</td>
+        <td class="num">1</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">19.2s</td>
+        <td class="num">$0.00</td>
+        <td class="num">7</td>
+        <td class="num">6</td>
+        <td class="num">0</td>
+        <td class="num">4</td>
+        <td class="num">117k</td>
+      </tr><tr>
+        <td>fn-path-subtree</td>
+        <td class="num">1</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">29.8s</td>
+        <td class="num">$0.00</td>
+        <td class="num">17</td>
+        <td class="num">16</td>
+        <td class="num">6</td>
+        <td class="num">0</td>
+        <td class="num">84k</td>
+      </tr><tr>
+        <td>fn-path-add</td>
+        <td class="num">1</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">36.2s</td>
+        <td class="num">$0.01</td>
+        <td class="num">11</td>
+        <td class="num">10</td>
+        <td class="num">0</td>
+        <td class="num">0</td>
+        <td class="num">135k</td>
+      </tr><tr>
+        <td>shared-fn-to-string</td>
+        <td class="num">1</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">18.7s</td>
+        <td class="num">$0.01</td>
+        <td class="num">7</td>
+        <td class="num">6</td>
+        <td class="num">0</td>
+        <td class="num">2</td>
+        <td class="num">126k</td>
+      </tr><tr>
+        <td>shared-fn-effect-none</td>
+        <td class="num">1</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">17.0s</td>
+        <td class="num">$0.00</td>
+        <td class="num">5</td>
+        <td class="num">4</td>
+        <td class="num">0</td>
+        <td class="num">3</td>
+        <td class="num">58k</td>
+      </tr><tr>
+        <td>shared-fn-to-string</td>
+        <td class="num">1</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">31.2s</td>
+        <td class="num">$0.01</td>
+        <td class="num">15</td>
+        <td class="num">14</td>
+        <td class="num">7</td>
+        <td class="num">0</td>
+        <td class="num">139k</td>
+      </tr><tr>
+        <td>shared-fn-effect-none</td>
+        <td class="num">1</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">23.8s</td>
+        <td class="num">$0.00</td>
+        <td class="num">11</td>
+        <td class="num">10</td>
+        <td class="num">4</td>
+        <td class="num">0</td>
+        <td class="num">91k</td>
+      </tr><tr>
+        <td>type-path</td>
+        <td class="num">1</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">23.7s</td>
+        <td class="num">$0.00</td>
+        <td class="num">8</td>
+        <td class="num">7</td>
+        <td class="num">0</td>
+        <td class="num">0</td>
+        <td class="num">64k</td>
+      </tr><tr>
+        <td>type-path</td>
+        <td class="num">1</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">23.6s</td>
+        <td class="num">$0.00</td>
+        <td class="num">8</td>
+        <td class="num">7</td>
+        <td class="num">0</td>
+        <td class="num">3</td>
+        <td class="num">99k</td>
+      </tr><tr>
+        <td>type-effect</td>
+        <td class="num">1</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">28.6s</td>
+        <td class="num">$0.01</td>
+        <td class="num">13</td>
+        <td class="num">12</td>
+        <td class="num">0</td>
+        <td class="num">6</td>
+        <td class="num">179k</td>
+      </tr><tr>
+        <td>type-effect</td>
+        <td class="num">1</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Wrong result</td>
+        <td class="num">36.7s</td>
+        <td class="num">$0.01</td>
+        <td class="num">10</td>
+        <td class="num">9</td>
+        <td class="num">1</td>
+        <td class="num">0</td>
+        <td class="num">115k</td>
+      </tr><tr>
+        <td>variant-fragment</td>
+        <td class="num">1</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">25.4s</td>
+        <td class="num">$0.01</td>
+        <td class="num">11</td>
+        <td class="num">10</td>
+        <td class="num">0</td>
+        <td class="num">3</td>
+        <td class="num">198k</td>
+      </tr><tr>
+        <td>variant-fragment</td>
+        <td class="num">1</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">35.9s</td>
+        <td class="num">$0.01</td>
+        <td class="num">19</td>
+        <td class="num">18</td>
+        <td class="num">6</td>
+        <td class="num">0</td>
+        <td class="num">223k</td>
+      </tr><tr>
+        <td>variant-event</td>
+        <td class="num">1</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">22.8s</td>
+        <td class="num">$0.01</td>
+        <td class="num">8</td>
+        <td class="num">7</td>
+        <td class="num">0</td>
+        <td class="num">4</td>
+        <td class="num">162k</td>
+      </tr><tr>
+        <td>field-patch-changes</td>
+        <td class="num">1</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">22.3s</td>
+        <td class="num">$0.00</td>
+        <td class="num">7</td>
+        <td class="num">6</td>
+        <td class="num">0</td>
+        <td class="num">3</td>
+        <td class="num">93k</td>
+      </tr><tr>
+        <td>field-event-handler</td>
+        <td class="num">1</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">28.6s</td>
+        <td class="num">$0.00</td>
+        <td class="num">10</td>
+        <td class="num">9</td>
+        <td class="num">0</td>
+        <td class="num">3</td>
+        <td class="num">134k</td>
+      </tr><tr>
+        <td>field-event-handler</td>
+        <td class="num">1</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">30.1s</td>
+        <td class="num">$0.01</td>
+        <td class="num">13</td>
+        <td class="num">12</td>
+        <td class="num">4</td>
+        <td class="num">0</td>
+        <td class="num">127k</td>
+      </tr><tr>
+        <td>variant-event</td>
+        <td class="num">1</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">34.5s</td>
+        <td class="num">$0.01</td>
+        <td class="num">11</td>
+        <td class="num">10</td>
+        <td class="num">0</td>
+        <td class="num">0</td>
+        <td class="num">202k</td>
+      </tr><tr>
+        <td>const-path-root</td>
+        <td class="num">1</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">18.4s</td>
+        <td class="num">$0.00</td>
+        <td class="num">6</td>
+        <td class="num">5</td>
+        <td class="num">0</td>
+        <td class="num">4</td>
+        <td class="num">87k</td>
+      </tr><tr>
+        <td>const-error-nil</td>
+        <td class="num">1</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">21.6s</td>
+        <td class="num">$0.00</td>
+        <td class="num">7</td>
+        <td class="num">6</td>
+        <td class="num">0</td>
+        <td class="num">2</td>
+        <td class="num">72k</td>
+      </tr><tr>
+        <td>field-patch-changes</td>
+        <td class="num">1</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">32.9s</td>
+        <td class="num">$0.01</td>
+        <td class="num">17</td>
+        <td class="num">16</td>
+        <td class="num">5</td>
+        <td class="num">0</td>
+        <td class="num">126k</td>
+      </tr><tr>
+        <td>const-error-nil</td>
+        <td class="num">1</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">17.0s</td>
+        <td class="num">$0.00</td>
+        <td class="num">4</td>
+        <td class="num">3</td>
+        <td class="num">0</td>
+        <td class="num">0</td>
+        <td class="num">39k</td>
+      </tr><tr>
+        <td>const-path-root</td>
+        <td class="num">1</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">37.7s</td>
+        <td class="num">$0.01</td>
+        <td class="num">13</td>
+        <td class="num">12</td>
+        <td class="num">0</td>
+        <td class="num">0</td>
+        <td class="num">110k</td>
+      </tr><tr>
+        <td>fn-path-add</td>
+        <td class="num">2</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">20.6s</td>
+        <td class="num">$0.00</td>
+        <td class="num">8</td>
+        <td class="num">7</td>
+        <td class="num">0</td>
+        <td class="num">4</td>
+        <td class="num">120k</td>
+      </tr><tr>
+        <td>fn-path-subtree</td>
+        <td class="num">2</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">16.9s</td>
+        <td class="num">$0.00</td>
+        <td class="num">6</td>
+        <td class="num">5</td>
+        <td class="num">0</td>
+        <td class="num">3</td>
+        <td class="num">76k</td>
+      </tr><tr>
+        <td>fn-path-add</td>
+        <td class="num">2</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">26.2s</td>
+        <td class="num">$0.00</td>
+        <td class="num">7</td>
+        <td class="num">6</td>
+        <td class="num">0</td>
+        <td class="num">0</td>
+        <td class="num">85k</td>
+      </tr><tr>
+        <td>fn-path-subtree</td>
+        <td class="num">2</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">24.6s</td>
+        <td class="num">$0.00</td>
+        <td class="num">15</td>
+        <td class="num">14</td>
+        <td class="num">6</td>
+        <td class="num">0</td>
+        <td class="num">57k</td>
+      </tr><tr>
+        <td>shared-fn-to-string</td>
+        <td class="num">2</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">18.2s</td>
+        <td class="num">$0.00</td>
+        <td class="num">7</td>
+        <td class="num">6</td>
+        <td class="num">0</td>
+        <td class="num">4</td>
+        <td class="num">104k</td>
+      </tr><tr>
+        <td>shared-fn-to-string</td>
+        <td class="num">2</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">27.4s</td>
+        <td class="num">$0.00</td>
+        <td class="num">8</td>
+        <td class="num">7</td>
+        <td class="num">0</td>
+        <td class="num">0</td>
+        <td class="num">82k</td>
+      </tr><tr>
+        <td>shared-fn-effect-none</td>
+        <td class="num">2</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">21.2s</td>
+        <td class="num">$0.00</td>
+        <td class="num">7</td>
+        <td class="num">6</td>
+        <td class="num">0</td>
+        <td class="num">3</td>
+        <td class="num">95k</td>
+      </tr><tr>
+        <td>shared-fn-effect-none</td>
+        <td class="num">2</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Wrong result</td>
+        <td class="num">29.7s</td>
+        <td class="num">$0.01</td>
+        <td class="num">14</td>
+        <td class="num">13</td>
+        <td class="num">5</td>
+        <td class="num">0</td>
+        <td class="num">146k</td>
+      </tr><tr>
+        <td>type-path</td>
+        <td class="num">2</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">22.5s</td>
+        <td class="num">$0.00</td>
+        <td class="num">9</td>
+        <td class="num">8</td>
+        <td class="num">0</td>
+        <td class="num">3</td>
+        <td class="num">120k</td>
+      </tr><tr>
+        <td>type-effect</td>
+        <td class="num">2</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">19.1s</td>
+        <td class="num">$0.00</td>
+        <td class="num">7</td>
+        <td class="num">6</td>
+        <td class="num">0</td>
+        <td class="num">4</td>
+        <td class="num">110k</td>
+      </tr><tr>
+        <td>variant-fragment</td>
+        <td class="num">2</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">18.0s</td>
+        <td class="num">$0.01</td>
+        <td class="num">6</td>
+        <td class="num">5</td>
+        <td class="num">0</td>
+        <td class="num">3</td>
+        <td class="num">98k</td>
+      </tr><tr>
+        <td>type-path</td>
+        <td class="num">2</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">26.7s</td>
+        <td class="num">$0.00</td>
+        <td class="num">10</td>
+        <td class="num">9</td>
+        <td class="num">0</td>
+        <td class="num">0</td>
+        <td class="num">88k</td>
+      </tr><tr>
+        <td>type-effect</td>
+        <td class="num">2</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Wrong result</td>
+        <td class="num">42.8s</td>
+        <td class="num">$0.01</td>
+        <td class="num">7</td>
+        <td class="num">6</td>
+        <td class="num">0</td>
+        <td class="num">0</td>
+        <td class="num">113k</td>
+      </tr><tr>
+        <td>variant-fragment</td>
+        <td class="num">2</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">23.2s</td>
+        <td class="num">$0.00</td>
+        <td class="num">6</td>
+        <td class="num">5</td>
+        <td class="num">0</td>
+        <td class="num">0</td>
+        <td class="num">60k</td>
+      </tr><tr>
+        <td>variant-event</td>
+        <td class="num">2</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">21.8s</td>
+        <td class="num">$0.00</td>
+        <td class="num">9</td>
+        <td class="num">8</td>
+        <td class="num">0</td>
+        <td class="num">4</td>
+        <td class="num">133k</td>
+      </tr><tr>
+        <td>variant-event</td>
+        <td class="num">2</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">49.1s</td>
+        <td class="num">$0.02</td>
+        <td class="num">14</td>
+        <td class="num">13</td>
+        <td class="num">0</td>
+        <td class="num">0</td>
+        <td class="num">370k</td>
+      </tr><tr>
+        <td>field-patch-changes</td>
+        <td class="num">2</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">31.3s</td>
+        <td class="num">$0.01</td>
+        <td class="num">16</td>
+        <td class="num">15</td>
+        <td class="num">6</td>
+        <td class="num">0</td>
+        <td class="num">131k</td>
+      </tr><tr>
+        <td>field-event-handler</td>
+        <td class="num">2</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">36.5s</td>
+        <td class="num">$0.01</td>
+        <td class="num">17</td>
+        <td class="num">16</td>
+        <td class="num">7</td>
+        <td class="num">0</td>
+        <td class="num">169k</td>
+      </tr><tr>
+        <td>field-event-handler</td>
+        <td class="num">2</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">46.4s</td>
+        <td class="num">$0.01</td>
+        <td class="num">20</td>
+        <td class="num">19</td>
+        <td class="num">7</td>
+        <td class="num">1</td>
+        <td class="num">248k</td>
+      </tr><tr>
+        <td>field-patch-changes</td>
+        <td class="num">2</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">27.3s</td>
+        <td class="num">$0.01</td>
+        <td class="num">10</td>
+        <td class="num">9</td>
+        <td class="num">0</td>
+        <td class="num">3</td>
+        <td class="num">154k</td>
+      </tr><tr>
+        <td>const-path-root</td>
+        <td class="num">2</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">22.7s</td>
+        <td class="num">$0.00</td>
+        <td class="num">11</td>
+        <td class="num">10</td>
+        <td class="num">0</td>
+        <td class="num">5</td>
+        <td class="num">130k</td>
+      </tr><tr>
+        <td>const-error-nil</td>
+        <td class="num">2</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">18.7s</td>
+        <td class="num">$0.00</td>
+        <td class="num">9</td>
+        <td class="num">8</td>
+        <td class="num">5</td>
+        <td class="num">0</td>
+        <td class="num">50k</td>
+      </tr><tr>
+        <td>const-error-nil</td>
+        <td class="num">2</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">15.1s</td>
+        <td class="num">$0.00</td>
+        <td class="num">5</td>
+        <td class="num">4</td>
+        <td class="num">0</td>
+        <td class="num">1</td>
+        <td class="num">56k</td>
+      </tr><tr>
+        <td>const-path-root</td>
+        <td class="num">2</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">41.0s</td>
+        <td class="num">$0.01</td>
+        <td class="num">11</td>
+        <td class="num">10</td>
+        <td class="num">0</td>
+        <td class="num">0</td>
+        <td class="num">147k</td>
+      </tr><tr>
+        <td>fn-path-add</td>
+        <td class="num">3</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">19.1s</td>
+        <td class="num">$0.00</td>
+        <td class="num">7</td>
+        <td class="num">6</td>
+        <td class="num">0</td>
+        <td class="num">4</td>
+        <td class="num">95k</td>
+      </tr><tr>
+        <td>fn-path-subtree</td>
+        <td class="num">3</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">17.7s</td>
+        <td class="num">$0.00</td>
+        <td class="num">6</td>
+        <td class="num">5</td>
+        <td class="num">0</td>
+        <td class="num">4</td>
+        <td class="num">77k</td>
+      </tr><tr>
+        <td>fn-path-add</td>
+        <td class="num">3</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">34.3s</td>
+        <td class="num">$0.01</td>
+        <td class="num">11</td>
+        <td class="num">10</td>
+        <td class="num">0</td>
+        <td class="num">0</td>
+        <td class="num">122k</td>
+      </tr><tr>
+        <td>shared-fn-to-string</td>
+        <td class="num">3</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">17.0s</td>
+        <td class="num">$0.00</td>
+        <td class="num">7</td>
+        <td class="num">6</td>
+        <td class="num">0</td>
+        <td class="num">4</td>
+        <td class="num">86k</td>
+      </tr><tr>
+        <td>fn-path-subtree</td>
+        <td class="num">3</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">27.7s</td>
+        <td class="num">$0.00</td>
+        <td class="num">15</td>
+        <td class="num">14</td>
+        <td class="num">6</td>
+        <td class="num">0</td>
+        <td class="num">55k</td>
+      </tr><tr>
+        <td>shared-fn-effect-none</td>
+        <td class="num">3</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">18.2s</td>
+        <td class="num">$0.00</td>
+        <td class="num">5</td>
+        <td class="num">4</td>
+        <td class="num">0</td>
+        <td class="num">3</td>
+        <td class="num">58k</td>
+      </tr><tr>
+        <td>shared-fn-to-string</td>
+        <td class="num">3</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">32.5s</td>
+        <td class="num">$0.01</td>
+        <td class="num">13</td>
+        <td class="num">12</td>
+        <td class="num">2</td>
+        <td class="num">0</td>
+        <td class="num">171k</td>
+      </tr><tr>
+        <td>type-path</td>
+        <td class="num">3</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">20.7s</td>
+        <td class="num">$0.00</td>
+        <td class="num">8</td>
+        <td class="num">7</td>
+        <td class="num">0</td>
+        <td class="num">0</td>
+        <td class="num">60k</td>
+      </tr><tr>
+        <td>shared-fn-effect-none</td>
+        <td class="num">3</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Wrong result</td>
+        <td class="num">25.0s</td>
+        <td class="num">$0.00</td>
+        <td class="num">12</td>
+        <td class="num">11</td>
+        <td class="num">4</td>
+        <td class="num">0</td>
+        <td class="num">75k</td>
+      </tr><tr>
+        <td>type-path</td>
+        <td class="num">3</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">24.8s</td>
+        <td class="num">$0.00</td>
+        <td class="num">10</td>
+        <td class="num">9</td>
+        <td class="num">0</td>
+        <td class="num">4</td>
+        <td class="num">153k</td>
+      </tr><tr>
+        <td>type-effect</td>
+        <td class="num">3</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">29.9s</td>
+        <td class="num">$0.00</td>
+        <td class="num">7</td>
+        <td class="num">6</td>
+        <td class="num">0</td>
+        <td class="num">2</td>
+        <td class="num">74k</td>
+      </tr><tr>
+        <td>variant-fragment</td>
+        <td class="num">3</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">23.3s</td>
+        <td class="num">$0.00</td>
+        <td class="num">7</td>
+        <td class="num">6</td>
+        <td class="num">0</td>
+        <td class="num">0</td>
+        <td class="num">62k</td>
+      </tr><tr>
+        <td>variant-fragment</td>
+        <td class="num">3</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">19.1s</td>
+        <td class="num">$0.00</td>
+        <td class="num">6</td>
+        <td class="num">5</td>
+        <td class="num">0</td>
+        <td class="num">3</td>
+        <td class="num">95k</td>
+      </tr><tr>
+        <td>variant-event</td>
+        <td class="num">3</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">21.4s</td>
+        <td class="num">$0.01</td>
+        <td class="num">7</td>
+        <td class="num">6</td>
+        <td class="num">0</td>
+        <td class="num">3</td>
+        <td class="num">106k</td>
+      </tr><tr>
+        <td>type-effect</td>
+        <td class="num">3</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Wrong result</td>
+        <td class="num">49.6s</td>
+        <td class="num">$0.01</td>
+        <td class="num">7</td>
+        <td class="num">6</td>
+        <td class="num">0</td>
+        <td class="num">0</td>
+        <td class="num">106k</td>
+      </tr><tr>
+        <td>field-event-handler</td>
+        <td class="num">3</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">30.9s</td>
+        <td class="num">$0.01</td>
+        <td class="num">13</td>
+        <td class="num">12</td>
+        <td class="num">4</td>
+        <td class="num">0</td>
+        <td class="num">144k</td>
+      </tr><tr>
+        <td>field-event-handler</td>
+        <td class="num">3</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">25.8s</td>
+        <td class="num">$0.01</td>
+        <td class="num">11</td>
+        <td class="num">10</td>
+        <td class="num">0</td>
+        <td class="num">3</td>
+        <td class="num">136k</td>
+      </tr><tr>
+        <td>variant-event</td>
+        <td class="num">3</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">45.9s</td>
+        <td class="num">$0.01</td>
+        <td class="num">26</td>
+        <td class="num">25</td>
+        <td class="num">17</td>
+        <td class="num">0</td>
+        <td class="num">198k</td>
+      </tr><tr>
+        <td>field-patch-changes</td>
+        <td class="num">3</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">25.0s</td>
+        <td class="num">$0.01</td>
+        <td class="num">8</td>
+        <td class="num">7</td>
+        <td class="num">0</td>
+        <td class="num">3</td>
+        <td class="num">117k</td>
+      </tr><tr>
+        <td>field-patch-changes</td>
+        <td class="num">3</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">29.1s</td>
+        <td class="num">$0.01</td>
+        <td class="num">15</td>
+        <td class="num">14</td>
+        <td class="num">5</td>
+        <td class="num">0</td>
+        <td class="num">107k</td>
+      </tr><tr>
+        <td>const-path-root</td>
+        <td class="num">3</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">23.0s</td>
+        <td class="num">$0.00</td>
+        <td class="num">8</td>
+        <td class="num">7</td>
+        <td class="num">1</td>
+        <td class="num">0</td>
+        <td class="num">77k</td>
+      </tr><tr>
+        <td>const-error-nil</td>
+        <td class="num">3</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">16.1s</td>
+        <td class="num">$0.00</td>
+        <td class="num">4</td>
+        <td class="num">3</td>
+        <td class="num">0</td>
+        <td class="num">1</td>
+        <td class="num">56k</td>
+      </tr><tr>
+        <td>const-path-root</td>
+        <td class="num">3</td>
+        <td><i class="dot cost"></i> Gleam MCP</td>
+        <td>Solved</td>
+        <td class="num">18.3s</td>
+        <td class="num">$0.00</td>
+        <td class="num">6</td>
+        <td class="num">5</td>
+        <td class="num">0</td>
+        <td class="num">3</td>
+        <td class="num">85k</td>
+      </tr><tr>
+        <td>const-error-nil</td>
+        <td class="num">3</td>
+        <td><i class="dot base"></i> Baseline</td>
+        <td>Solved</td>
+        <td class="num">23.2s</td>
+        <td class="num">$0.00</td>
+        <td class="num">8</td>
+        <td class="num">7</td>
+        <td class="num">0</td>
+        <td class="num">0</td>
+        <td class="num">75k</td>
+      </tr></tbody>
+  </table>
+</div>
+<p class="note">Paired benchmark on <a href="https://github.com/lustre-labs/lustre/tree/43d50c6b75a71b04622b3e944a33d720e55b472e">Lustre 5.8.0</a> (41 modules, 19,531 lines) with gleam 1.19.2, claude-haiku-5-5, and built-in tools Bash, Read, Edit, Write, Grep, Glob in both arms. Only the LSP arm receives gleam-mcp. Each session runs in an isolated fresh copy of Lustre with network access disabled on the MCP server. A session passes when its edits match the target refactoring cleanly and Lustre compiles offline for both Erlang and JavaScript. Bootstrap 95% confidence intervals use 4,000 task-level draws. <a href="baseline-summary.json">Summary JSON</a></p>
+</body>
+</html>

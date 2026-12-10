@@ -317,6 +317,63 @@ describe("symbols and position resolution", () => {
     const h = formatHover({ contents: "```gleam\nfn(Int) -> User\n```\nBuild a guest user.\n" });
     assert.equal(h.type, "fn(Int) -> User");
     assert.equal(h.docs, "Build a guest user.");
+
+    // Shared record fields across multiple variants of one custom type resolve unambiguously.
+    const sharedSrc = [
+      "pub type Node {",
+      "  Elem(children: List(Node))",
+      "  Frag(children: List(Node))",
+      "}",
+      "",
+    ].join("\n");
+    const sharedSyms = normalizeDocumentSymbols(
+      [
+        {
+          name: "Node",
+          kind: 5,
+          range: { start: { line: 0, character: 0 }, end: { line: 3, character: 1 } },
+          selectionRange: { start: { line: 0, character: 9 }, end: { line: 0, character: 13 } },
+          children: [
+            {
+              name: "Elem",
+              kind: 9,
+              range: { start: { line: 1, character: 2 }, end: { line: 1, character: 28 } },
+              selectionRange: { start: { line: 1, character: 2 }, end: { line: 1, character: 6 } },
+              children: [
+                {
+                  name: "children",
+                  kind: 8,
+                  range: { start: { line: 1, character: 7 }, end: { line: 1, character: 27 } },
+                  selectionRange: { start: { line: 1, character: 7 }, end: { line: 1, character: 15 } },
+                },
+              ],
+            },
+            {
+              name: "Frag",
+              kind: 9,
+              range: { start: { line: 2, character: 2 }, end: { line: 2, character: 28 } },
+              selectionRange: { start: { line: 2, character: 2 }, end: { line: 2, character: 6 } },
+              children: [
+                {
+                  name: "children",
+                  kind: 8,
+                  range: { start: { line: 2, character: 7 }, end: { line: 2, character: 27 } },
+                  selectionRange: { start: { line: 2, character: 7 }, end: { line: 2, character: 15 } },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      sharedSrc,
+      "src/node.gleam",
+    );
+    const byBareField = resolvePosition({ content: sharedSrc, symbols: sharedSyms, symbol: "children" });
+    assert.equal(byBareField.line, 2);
+    assert.equal(byBareField.matchedBy, "documentSymbol:sharedField");
+    const byTypeField = resolvePosition({ content: sharedSrc, symbols: sharedSyms, symbol: "Node/children" });
+    assert.equal(byTypeField.line, 2);
+    assert.equal(byTypeField.matchedBy, "documentSymbol:typeField");
   });
 });
 

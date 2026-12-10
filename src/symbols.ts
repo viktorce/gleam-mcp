@@ -302,6 +302,29 @@ export function resolvePosition(options: {
       };
     }
 
+    // Support `Type/field` shorthand for record fields (e.g., "Element/children" -> "Element/Element/children").
+    if (symbol.includes("/")) {
+      const parts = symbol.split("/");
+      if (parts.length === 2) {
+        const [typeName, fieldName] = parts;
+        const typeFields = flat.filter(
+          (s) =>
+            s.kind === "Field" &&
+            s.name === fieldName &&
+            s.namePath.split("/")[0] === typeName,
+        );
+        if (typeFields.length > 0) {
+          const target = typeFields[0]!;
+          return {
+            position: { line: target.selectionLine - 1, character: target.selectionColumn - 1 },
+            line: target.selectionLine,
+            column: target.selectionColumn,
+            matchedBy: "documentSymbol:typeField",
+          };
+        }
+      }
+    }
+
     // Exact symbol name match among declarations in file.
     const byName = flat.filter((s) => s.name === symbol);
     if (byName.length === 1) {
@@ -314,6 +337,20 @@ export function resolvePosition(options: {
       };
     }
     if (byName.length > 1) {
+      // In Gleam, fields with the same name across multiple variants of one custom type
+      // are a single shared type-level field, so targeting any variant's field is unambiguous.
+      const allSameTypeField =
+        byName.every((s) => s.kind === "Field") &&
+        new Set(byName.map((s) => s.namePath.split("/")[0])).size === 1;
+      if (allSameTypeField) {
+        const target = byName[0]!;
+        return {
+          position: { line: target.selectionLine - 1, character: target.selectionColumn - 1 },
+          line: target.selectionLine,
+          column: target.selectionColumn,
+          matchedBy: "documentSymbol:sharedField",
+        };
+      }
       throw new AmbiguousSymbolError(
         symbol,
         byName.map((s) => ({
