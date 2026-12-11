@@ -47,6 +47,6 @@ node --test benchmarks/report.test.mjs
 
 ## Serena vs Gleam MCP
 
-Paired comparison against Serena 2.1.0 on Lustre v5.8.0 using Gleam 1.19.2: 40/40 shared direct calls, median tool latency `47.9 ms` vs `6.17 s`, cold outline `85.5 ms` vs `10.18 s`, median payload `0.41 KiB` vs `0.47 KiB`, plus 9/9 Claude Code `claude-opus-5-5` rename sessions at `14.20 s` vs `22.50 s` and `$0.03` vs `$0.07`. See [report.html](benchmarks/results/report.html).
+Paired comparison against Serena 2.1.0 on Lustre v5.8.0 using Gleam 1.19.2: 40/40 shared direct calls, median tool latency `46.8 ms` vs `6.20 s`, cold outline `82.2 ms` vs `10.25 s`, median payload `0.41 KiB` vs `0.47 KiB`, plus 9/9 Claude Code `claude-opus-5-5` rename sessions at `10.90 s` vs `25.27 s`, `$0.02` vs `$0.07`, and `1` vs `6` tool calls per session. See [report.html](benchmarks/results/report.html).
 
 ![Serena vs Gleam MCP benchmark on Lustre v5.8.0](benchmarks/results/report-dark.png)
