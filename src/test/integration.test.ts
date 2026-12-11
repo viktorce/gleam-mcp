@@ -124,8 +124,36 @@ function createFixtureProject(): string {
   return dir;
 }
 
+const QUERY_ACTIONS = new Set([
+  "server_info",
+  "symbols",
+  "workspace_symbols",
+  "definition",
+  "type_definition",
+  "hover",
+  "references",
+  "diagnostics",
+  "code_actions",
+  "packages",
+  "package_search",
+]);
+
+const EDIT_ACTIONS = new Set(["format", "apply_code_action"]);
+
 async function callJsonTool(client: Client, name: string, args: Record<string, unknown>) {
-  const res = await client.callTool({ name, arguments: args });
+  let toolName = name;
+  let toolArgs = args;
+  if (name.startsWith("gleam_")) {
+    const action = name.slice("gleam_".length);
+    if (QUERY_ACTIONS.has(action)) {
+      toolName = "gleam_query";
+      toolArgs = { action, params: args };
+    } else if (EDIT_ACTIONS.has(action)) {
+      toolName = "gleam_edit";
+      toolArgs = { action, params: args };
+    }
+  }
+  const res = await client.callTool({ name: toolName, arguments: toolArgs });
   const content = res.content as Array<{ type: string; text?: string }>;
   const text = content[0]?.text ?? "";
   return {
@@ -654,7 +682,28 @@ describe("gleam-mcp live integration with gleam lsp", () => {
     assert.equal(lspClient.workspaceRevision, revBefore, "build/packages file must not trigger LSP restart");
   });
 
-  it("omits mutating tools when readOnly is enabled", async () => {
+  it("omits mutating tools when readOnly is enabled and keeps upfront schema minimal", async () => {
+    const rwListed = await client.listTools();
+    const rwNames = rwListed.tools.map((t) => t.name).sort();
+    assert.deepEqual(rwNames, ["gleam_edit", "gleam_query", "gleam_rename"]);
+    const rwBytes = rwListed.tools.reduce(
+      (sum, t) => sum + Buffer.byteLength(JSON.stringify(t), "utf8"),
+      0,
+    );
+    assert.ok(rwBytes < 1600, `Expected compact 3-tool schema (<1600 B), got ${rwBytes} B`);
+
+    // Verify help action, flat-param ergonomics, and write rejection inside gleam_query.
+    const helpAll = await callJsonTool(client, "gleam_query", { action: "help" });
+    assert.equal(helpAll.isError, false, helpAll.text);
+    assert.ok(helpAll.text.includes("diagnostics"));
+    const flatCall = await callJsonTool(client, "gleam_query", {
+      action: "symbols",
+      file_path: "src/app/user.gleam",
+    });
+    assert.equal(flatCall.isError, false, flatCall.text);
+    const badQueryAction = await callJsonTool(client, "gleam_query", { action: "rename" });
+    assert.equal(badQueryAction.isError, true);
+
     const roInstance = createGleamMcpServer({
       gleamBin,
       defaultProjectRoot: fixtureDir,
@@ -665,14 +714,17 @@ describe("gleam-mcp live integration with gleam lsp", () => {
     await Promise.all([roInstance.server.connect(st), roClient.connect(ct)]);
     try {
       const listed = await roClient.listTools();
-      const names = new Set(listed.tools.map((t) => t.name));
-      assert.ok(names.has("gleam_definition"));
-      assert.ok(names.has("gleam_references"));
-      assert.ok(names.has("gleam_diagnostics"));
-      assert.ok(names.has("gleam_package_search"));
-      assert.equal(names.has("gleam_rename"), false);
-      assert.equal(names.has("gleam_apply_code_action"), false);
-      assert.equal(names.has("gleam_format"), false);
+      assert.deepEqual(
+        listed.tools.map((t) => t.name),
+        ["gleam_query"],
+      );
+      const blockedRename = await callJsonTool(roClient, "gleam_rename", {
+        file_path: "src/app/user.gleam",
+        symbol: "Role",
+        new_name: "UserRole",
+      });
+      assert.equal(blockedRename.isError, true);
+      assert.match(blockedRename.text, /read-only/);
     } finally {
       await roClient.close();
       await roInstance.close();

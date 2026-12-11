@@ -43,7 +43,7 @@ export function workload(root) {
       id: "outline", title: "Document outline",
       calls: {
         baseline: call("get_symbols_overview", { relative_path: pathFile, depth: 1 }),
-        lsp: call("gleam_symbols", { file_path: pathFile }),
+        lsp: call("gleam_query", { action: "symbols", params: { file_path: pathFile } }),
       },
       judge(data) {
         const response = JSON.stringify(data);
@@ -54,7 +54,7 @@ export function workload(root) {
       id: "search", title: "Workspace symbol search",
       calls: {
         baseline: call("find_symbol", { name_path_pattern: "split_subtree_path" }),
-        lsp: call("gleam_workspace_symbols", { query: "split_subtree_path", limit: 50 }),
+        lsp: call("gleam_query", { action: "workspace_symbols", params: { query: "split_subtree_path", limit: 50 } }),
       },
       judge: (data) => JSON.stringify(data).includes(pathFile) && JSON.stringify(data).includes("split_subtree_path"),
     },
@@ -62,7 +62,7 @@ export function workload(root) {
       id: "signature", title: "Typed function signature",
       calls: {
         baseline: call("find_symbol", { name_path_pattern: "/add", relative_path: pathFile, include_info: true }),
-        lsp: call("gleam_hover", { file_path: pathFile, symbol: "add", line: declaration }),
+        lsp: call("gleam_query", { action: "hover", params: { file_path: pathFile, symbol: "add", line: declaration } }),
       },
       judge: (data, arm) => {
         const signature = arm === "baseline" ? data[0]?.info : data.type;
@@ -73,7 +73,7 @@ export function workload(root) {
       id: "references", title: "Cross-file references",
       calls: {
         baseline: call("find_referencing_symbols", { name_path: "add", relative_path: pathFile, max_answer_chars: 100000 }),
-        lsp: call("gleam_references", { file_path: pathFile, symbol: "add", line: declaration, include_declaration: false, limit: 500 }),
+        lsp: call("gleam_query", { action: "references", params: { file_path: pathFile, symbol: "add", line: declaration, include_declaration: false, limit: 500 } }),
       },
       measure(data, arm) {
         const found = arm === "baseline"
@@ -91,9 +91,12 @@ export function workload(root) {
       id: "definition", title: "Definition from a call site",
       calls: {
         baseline: call("find_declaration", { relative_path: diffFile, regex: "path: path\\.(add)\\(", include_body: true }),
-        lsp: call("gleam_definition", {
-          file_path: diffFile, symbol: "path.add",
-          line: lineOf(root, diffFile, "          path: path.add("),
+        lsp: call("gleam_query", {
+          action: "definition",
+          params: {
+            file_path: diffFile, symbol: "path.add",
+            line: lineOf(root, diffFile, "          path: path.add("),
+          },
         }),
       },
       judge: (data, arm) => arm === "baseline"
@@ -103,7 +106,7 @@ export function workload(root) {
     {
       id: "package", title: "Offline dependency API",
       calls: {
-        lsp: call("gleam_package_search", { package_name: "gleam_stdlib", module_name: "gleam/string", query: "starts_with" }),
+        lsp: call("gleam_query", { action: "package_search", params: { package_name: "gleam_stdlib", module_name: "gleam/string", query: "starts_with" } }),
       },
       judge(data) {
         const response = JSON.stringify(data);

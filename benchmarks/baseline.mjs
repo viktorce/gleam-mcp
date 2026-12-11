@@ -17,11 +17,7 @@ const FORBIDDEN_GIT = [
   "branch", "tag", "stash", "notes", "update-ref", "replace", "config", "remote", "worktree",
   "push", "fetch", "pull", "gc", "prune",
 ];
-const LSP_TOOLS = [
-  "gleam_apply_code_action", "gleam_code_actions", "gleam_definition", "gleam_diagnostics",
-  "gleam_format", "gleam_hover", "gleam_package_search", "gleam_packages", "gleam_references",
-  "gleam_rename", "gleam_server_info", "gleam_symbols", "gleam_type_definition", "gleam_workspace_symbols",
-];
+const LSP_TOOLS = ["gleam_rename", "gleam_query", "gleam_edit"];
 
 const { values } = parseArgs({
   options: {

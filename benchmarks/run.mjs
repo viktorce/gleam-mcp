@@ -26,11 +26,7 @@ const agentTools = {
     "find_symbol", "get_symbols_overview", "find_referencing_symbols", "find_declaration",
     "find_implementations", "get_diagnostics_for_file", "rename_symbol",
   ],
-  lsp: [
-    "gleam_apply_code_action", "gleam_code_actions", "gleam_definition", "gleam_diagnostics",
-    "gleam_format", "gleam_hover", "gleam_package_search", "gleam_packages", "gleam_references",
-    "gleam_rename", "gleam_server_info", "gleam_symbols", "gleam_type_definition", "gleam_workspace_symbols",
-  ],
+  lsp: ["gleam_rename", "gleam_query", "gleam_edit"],
 };
 const repeat = Number(values.repeat);
 if (!(fixture && serena && gleam && scratch && sandbox && Number.isSafeInteger(repeat) && repeat > 0)) {

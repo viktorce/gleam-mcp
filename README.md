@@ -14,30 +14,19 @@ node dist/index.js --project /path/to/gleam-project
 
 ## MCP tools
 
-14 tools, `12,384 B` upfront schema. Write tools are omitted under `--read-only`.
+3 minimal tools, `1,355 B` (~339 upfront tokens vs `12,384 B` for 14 schemas, `-89.1%`).
 
 | Tool | Purpose |
 |---|---|
-| `gleam_symbols` | Sorted file outline with visibility, inferred signatures, lines, and optional `symbol` + `include_body` |
-| `gleam_workspace_symbols` | Project-wide symbol search across `.gleam` files, using native LSP or cached scans |
-| `gleam_definition` | Jump to definition with snippets, including `build/packages` dependencies |
-| `gleam_type_definition` | Jump from a value or expression to its type definition |
-| `gleam_hover` | Inferred type signature and doc comments |
-| `gleam_references` | Cross-file references keeping single and multi-line imports, honoring `include_declaration: false` |
-| `gleam_diagnostics` | Offline-safe `gleam check` with `target: "all"` dual-target support and file vs project counts |
-| `gleam_code_actions` | Quick fixes and refactors with version-bound `action_id` handles |
-| `gleam_packages` | Declared and installed packages in `build/packages` and local path dependencies |
-| `gleam_package_search` | Offline search over installed Hex package `pub` signatures and docs |
-| `gleam_server_info` | Gleam version, workspace root, live LSP capabilities, and active fallback modes |
-| `gleam_rename` | Atomic cross-file rename with snapshot checks, rollback, `dry_run`, and optional `check: true` |
-| `gleam_apply_code_action` | Apply a code action by `action_id` or unique `title` with `dry_run` preview |
-| `gleam_format` | Format a `.gleam` file via `gleam lsp` with snapshot checks and `dry_run` mode |
+| `gleam_rename` | Type-aware project-wide rename for functions, types, variants, constants, and record fields (`dry_run?`, `check?`) |
+| `gleam_query` | Read-only (`readOnlyHint: true`): `symbols`, `workspace_symbols`, `definition`, `type_definition`, `hover`, `references`, `diagnostics`, `code_actions`, `packages`, `package_search`, `server_info`, `help` |
+| `gleam_edit` | File edits: `format`, `apply_code_action`, `help` |
 
 ## Server flags
 
 | Flag | Effect |
 |---|---|
-| `--read-only` | Expose only the 11 read-only tools and block all writes |
+| `--read-only` | Expose only `gleam_query` (`473 B`, ~118 tokens) and block all writes |
 | `--project, -p <dir>` | Default Gleam project root; pre-warms `gleam lsp` when offline deps are ready |
 | `--gleam-bin <path>` | Explicit `gleam` executable path; also reads `GLEAM_BIN` |
 | `--timeout-ms <ms>` | Per-LSP-request timeout in milliseconds, default `10000` |

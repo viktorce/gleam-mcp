@@ -242,8 +242,13 @@ export function renderSummaryCardHtml(summary) {
 
   const apiSaved = fmtDelta(sav.apiMs?.savedPercent);
   const schemaTok = Math.round((summary.schemaBytes ?? 0) / 4);
+  const prev14Bytes = 12384;
+  const schemaReduction =
+    summary.schemaBytes && summary.schemaBytes < prev14Bytes
+      ? ` &middot; -${((100 * (prev14Bytes - summary.schemaBytes)) / prev14Bytes).toFixed(1)}% vs 14 tools`
+      : "";
   const schemaInfo = summary.schemaBytes
-    ? `Upfront MCP context: ${summary.toolCount} tools &middot; ${summary.schemaBytes.toLocaleString("en-US")} B (~${schemaTok.toLocaleString("en-US")} tok)`
+    ? `Upfront MCP context: ${summary.toolCount} tools &middot; ${summary.schemaBytes.toLocaleString("en-US")} B (~${schemaTok.toLocaleString("en-US")} tok)${schemaReduction}`
     : `${summary.toolCount} MCP tools`;
 
   return `<!doctype html>
